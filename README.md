@@ -5,7 +5,7 @@
 </p>
 
 Meow is a native-feeling macOS application for translating DRM-free EPUB,
-MOBI, and AZW3 ebooks with AI.
+MOBI, AZW3, and PDF books with AI.
 
 The application unpacks an EPUB into an isolated job workspace, streams small
 translation units to a configured engine, stores translations as an overlay,
@@ -13,7 +13,7 @@ and rebuilds a new EPUB without changing the source package in place.
 
 ## Current capabilities
 
-- Drag and drop one or more EPUB, MOBI, or AZW3 files.
+- Drag and drop one or more EPUB, MOBI, AZW3, or PDF files.
 - Remember the output directory, target language, model provider, and whether
   to keep the original text above each translation.
 - Run multiple persistent jobs with progress and failure history.
@@ -22,12 +22,20 @@ and rebuilds a new EPUB without changing the source package in place.
 - Retry only failed units, or explicitly clear and retranslate the whole book.
 - Inspect persistent, redacted, real-time logs for every job.
 - Convert MOBI/AZW3 through a local Calibre installation and optionally export
-  back to the source format.
-- Restore sandbox file access across launches with security-scoped bookmarks.
+  back to the source format. PDF input is converted to EPUB with Calibre's
+  heuristic processing and always produces reflowable EPUB output; converting
+  back to fixed-layout PDF would destroy the translated text flow. Scanned
+  PDFs without a text layer need OCR first (for example `ocrmypdf`).
+- Restore file access across launches with security-scoped bookmarks.
+  App Sandbox is disabled so user-installed CLIs (Calibre, pi, Codex/Node)
+  can be executed; temporary path exceptions cannot grant execute permission.
 - Stream DeepSeek and OpenAI-compatible Chat Completions with cancellation
   and bounded timeouts, or run a locally authenticated Codex CLI process.
-- Send one plain-text unit per model request and keep response formatting,
-  identifiers, and transcript JSON under program control.
+- Pack queued units into batched model requests by character budget (whole
+  paragraphs only, never split) with program-controlled segment markers, fall
+  back to single-unit requests when a batched response cannot be mapped back,
+  and keep response formatting, identifiers, and transcript JSON under
+  program control.
 - Store model configuration, including API keys, in a plain JSON file.
 - Notify on completion and reveal the output in Finder.
 - Preserve EPUB paths, package identifiers, original element identifiers,
@@ -38,6 +46,10 @@ and rebuilds a new EPUB without changing the source package in place.
 
 ## Translation engines and languages
 
+- **Pi CLI** runs the locally installed `pi` executable in non-interactive
+  print mode with tools, extensions, skills, themes, and context-file discovery
+  disabled. It uses the local pi login, not an API key. Set a model pattern to
+  pin a model, or leave the model empty to use pi's default model.
 - **Codex CLI** runs the locally installed `codex` executable with
   `codex exec --model <model>`. It uses the local Codex login, not an API key.
 - **OpenAI Compatible API** uses the streaming

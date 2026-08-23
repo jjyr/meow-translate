@@ -158,7 +158,7 @@ final class _DropPageState extends State<DropPage> {
   Future<void> _chooseFiles() async {
     const group = XTypeGroup(
       label: 'Ebooks',
-      extensions: ['epub', 'mobi', 'azw3'],
+      extensions: ['epub', 'mobi', 'azw3', 'pdf'],
     );
     final files = await openFiles(acceptedTypeGroups: [group]);
     await _acceptPaths(files.map((file) => file.path).toList());

@@ -104,7 +104,9 @@ final class TranslationJob {
       BookFormat.fromPath(sourcePath) ?? BookFormat.epub;
 
   String get outputExtension =>
-      preserveSourceFormat ? sourceFormat.extension : BookFormat.epub.extension;
+      preserveSourceFormat && sourceFormat.canPreserveSourceFormat
+      ? sourceFormat.extension
+      : BookFormat.epub.extension;
 
   double get progress =>
       totalUnits == 0 ? 0 : (completedUnits / totalUnits).clamp(0, 1);

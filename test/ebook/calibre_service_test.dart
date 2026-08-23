@@ -25,6 +25,36 @@ cp "\$1" "\$2"
 
   tearDown(() => temporaryDirectory.delete(recursive: true));
 
+  test('terminates a converter that floods its output streams', () async {
+    final flooding = File('${temporaryDirectory.path}/flooding-convert');
+    await flooding.writeAsString('''
+#!/bin/sh
+while true; do
+  echo "Internal Error: xref num 6 not found but needed, try to reconstruct"
+done
+''');
+    await Process.run('chmod', ['755', flooding.path]);
+    final input = File('${temporaryDirectory.path}/book.pdf');
+    await input.writeAsString('pdf payload');
+    final output = File('${temporaryDirectory.path}/book.epub');
+
+    await expectLater(
+      const CalibreService(
+        conversionTimeout: Duration(seconds: 2),
+      ).convert(executable: flooding.path, input: input, output: output),
+      throwsA(
+        isA<BookConversionException>().having(
+          (error) => error.message,
+          'message',
+          contains('did not finish'),
+        ),
+      ),
+      reason:
+          'The flooded conversion must fail instead of growing without '
+          'bound.',
+    );
+  });
+
   test('detects a custom ebook-convert executable and version', () async {
     const service = CalibreService();
 

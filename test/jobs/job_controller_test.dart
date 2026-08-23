@@ -73,6 +73,8 @@ void main() {
     TranslationEngineFactory? translationEngineFactory,
     BookConverter? bookConverter,
     JobLogRepository? jobLogRepository,
+    int maximumConcurrentJobs = 1,
+    int? maximumBatchUnits,
   }) {
     assert(engine != null || translationEngineFactory != null);
     return JobController(
@@ -80,7 +82,8 @@ void main() {
       settingsRepository: settingsRepository,
       jobRepository: jobRepository,
       desktopServices: DesktopServices(),
-      maximumConcurrentJobs: 1,
+      maximumConcurrentJobs: maximumConcurrentJobs,
+      maximumBatchUnits: maximumBatchUnits ?? 30,
       codec: _FakeCodec(session),
       bookConverter: bookConverter ?? _FakeBookConverter(),
       jobLogRepository: jobLogRepository,
@@ -138,6 +141,7 @@ void main() {
       await _waitUntil(
         () =>
             controller.jobById('job-1')?.status == TranslationJobStatus.paused,
+        'job to become paused',
       );
 
       expect(controller.jobById('job-1')?.completedUnitIds, isEmpty);
@@ -148,9 +152,10 @@ void main() {
             controller.jobById('job-1')?.status ==
                 TranslationJobStatus.completed &&
             !controller.isJobRunning('job-1'),
+        'resumed job to complete',
       );
 
-      expect(engine.requestedUnitIds, ['unit-1', 'unit-1', 'unit-2']);
+      expect(engine.requestedUnitIds, ['unit-1', 'unit-2', 'unit-1', 'unit-2']);
       expect(controller.jobById('job-1')?.completedUnitIds, {
         'unit-1',
         'unit-2',
@@ -164,7 +169,11 @@ void main() {
       final session = _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]);
       final engine = _FailOnceEngine('unit-1');
       await jobRepository.save([_job(outputDirectory: outputDirectory)]);
-      final controller = createController(session: session, engine: engine);
+      final controller = createController(
+        session: session,
+        engine: engine,
+        maximumBatchUnits: 1,
+      );
 
       await controller.initialize();
       await _waitUntil(
@@ -195,6 +204,7 @@ void main() {
     await jobRepository.save([_job(outputDirectory: outputDirectory)]);
     final controller = createController(
       session: _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]),
+      maximumBatchUnits: 1,
       translationEngineFactory: (_) {
         final engine = _SelectiveFailureEngine(
           failedUnitIds: engines.isEmpty ? const {'unit-1'} : const {},
@@ -233,6 +243,7 @@ void main() {
           _unit('unit-4'),
         ],
       ),
+      maximumBatchUnits: 1,
       translationEngineFactory: (_) {
         engineCount++;
         return _SelectiveFailureEngine(
@@ -269,6 +280,7 @@ void main() {
           _unit('unit-4'),
         ],
       ),
+      maximumBatchUnits: 1,
       translationEngineFactory: (_) => _SelectiveFailureEngine(
         failedUnitIds: const {'unit-1', 'unit-3'},
         requestedUnitIds: requestedUnitIds,
@@ -477,6 +489,37 @@ void main() {
     expect(await controller.readJobLog('job-1'), isNotEmpty);
   });
 
+  test('PDF jobs always produce EPUB output', () async {
+    final session = _FakeSession(units: [_unit('unit-1')]);
+    final converter = _FakeBookConverter();
+    await jobRepository.save([
+      _job(
+        outputDirectory: outputDirectory,
+        sourcePath: '/books/book.pdf',
+        preserveSourceFormat: true,
+      ),
+    ]);
+    final controller = createController(
+      session: session,
+      engine: _FakeEngine(),
+      bookConverter: converter,
+    );
+
+    await controller.initialize();
+    await _waitUntil(
+      () =>
+          controller.jobById('job-1')?.status ==
+              TranslationJobStatus.completed &&
+          !controller.isJobRunning('job-1'),
+    );
+
+    final completed = controller.jobById('job-1')!;
+    // Only the input conversion runs; the translated EPUB is published as-is.
+    expect(converter.conversions, hasLength(1));
+    expect(converter.conversions.single.$1, endsWith('.pdf'));
+    expect(completed.outputPath, endsWith('.epub'));
+  });
+
   test(
     'MOBI jobs report the Calibre install command when unavailable',
     () async {
@@ -501,6 +544,87 @@ void main() {
         controller.jobById('job-1')?.errorMessage,
         contains('brew install --cask calibre'),
       );
+    },
+  );
+
+  test('a single queued job runs exactly once even with spare slots', () async {
+    final session = _FakeSession(units: [_unit('unit-1')]);
+    final engine = _FakeEngine();
+    await jobRepository.save([_job(outputDirectory: outputDirectory)]);
+    final controller = createController(
+      session: session,
+      engine: engine,
+      maximumConcurrentJobs: 2,
+    );
+
+    await controller.initialize();
+    await _waitUntil(
+      () =>
+          controller.jobById('job-1')?.status ==
+              TranslationJobStatus.completed &&
+          !controller.isJobRunning('job-1'),
+    );
+
+    // The pump must never spawn duplicate runs for the same queued job.
+    expect(engine.requestedUnitIds, ['unit-1']);
+  });
+
+  test('small units are batched into one engine request', () async {
+    final session = _FakeSession(
+      units: [_unit('unit-1'), _unit('unit-2'), _unit('unit-3')],
+    );
+    final engine = _BatchInspectingEngine();
+    await jobRepository.save([_job(outputDirectory: outputDirectory)]);
+    final controller = createController(
+      session: session,
+      maximumConcurrentJobs: 1,
+      translationEngineFactory: (settings) => engine,
+    );
+
+    await controller.initialize();
+    await _waitUntil(
+      () =>
+          controller.jobById('job-1')?.status ==
+              TranslationJobStatus.completed &&
+          !controller.isJobRunning('job-1'),
+    );
+
+    expect(engine.batches, hasLength(1));
+    expect(engine.batches.single.map((unit) => unit.id), [
+      'unit-1',
+      'unit-2',
+      'unit-3',
+    ]);
+  });
+
+  test(
+    'an incomplete batch response falls back to single-unit requests',
+    () async {
+      final session = _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]);
+      final engine = _IncompleteOnceEngine();
+      await jobRepository.save([_job(outputDirectory: outputDirectory)]);
+      final controller = createController(
+        session: session,
+        maximumConcurrentJobs: 1,
+        translationEngineFactory: (settings) => engine,
+      );
+
+      await controller.initialize();
+      await _waitUntil(
+        () =>
+            controller.jobById('job-1')?.status ==
+                TranslationJobStatus.completed &&
+            !controller.isJobRunning('job-1'),
+      );
+
+      expect(
+        controller.jobById('job-1')?.status,
+        TranslationJobStatus.completed,
+      );
+      expect(engine.requests.length, 2);
+      // First request is the incomplete batch; the second covers the gap.
+      expect(engine.requests.first.units, hasLength(2));
+      expect(engine.requests.last.units, hasLength(1));
     },
   );
 
@@ -808,14 +932,15 @@ TranslationUnit _unit(String id) => TranslationUnit(
   ],
 );
 
-Future<void> _waitUntil(bool Function() condition) async {
+Future<void> _waitUntil(bool Function() condition, [String? what]) async {
   for (var attempt = 0; attempt < 200; attempt++) {
     if (condition()) {
       return;
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
-  fail('Timed out waiting for the job state to change.');
+  final suffix = what == null ? '.' : ': $what';
+  fail('Timed out waiting for the job state to change$suffix');
 }
 
 Future<void> _waitUntilAsync(Future<bool> Function() condition) async {
@@ -930,6 +1055,60 @@ final class _FakeSession implements EbookSession {
   }
 }
 
+/// Records every request's units and answers with framed per-unit completions.
+final class _BatchInspectingEngine implements TranslationEngine {
+  final List<List<TranslationUnit>> batches = [];
+
+  @override
+  String get id => 'batch-inspecting';
+
+  @override
+  Stream<TranslationEvent> translate(TranslationRequest request) async* {
+    batches.add(request.units);
+    for (var index = 0; index < request.units.length; index++) {
+      yield TranslationCompleted(
+        TranslatedUnit(unitId: request.units[index].id, text: 't$index'),
+      );
+    }
+  }
+
+  @override
+  void close() {}
+}
+
+/// Answers the first (batched) request with a completion for only some units
+/// so the controller must fall back to single-unit requests for the rest.
+final class _IncompleteOnceEngine implements TranslationEngine {
+  final List<TranslationRequest> requests = [];
+  var _seenBatch = false;
+
+  @override
+  String get id => 'incomplete-once';
+
+  @override
+  Stream<TranslationEvent> translate(TranslationRequest request) async* {
+    requests.add(request);
+    if (!_seenBatch && request.units.length > 1) {
+      _seenBatch = true;
+      yield TranslationCompleted(
+        TranslatedUnit(
+          unitId: request.units.first.id,
+          text: 'translated ${request.units.first.id}',
+        ),
+      );
+      return;
+    }
+    for (final unit in request.units) {
+      yield TranslationCompleted(
+        TranslatedUnit(unitId: unit.id, text: 'translated ${unit.id}'),
+      );
+    }
+  }
+
+  @override
+  void close() {}
+}
+
 final class _FakeEngine implements TranslationEngine {
   final List<String> requestedUnitIds = [];
   final Completer<void> closed = Completer<void>();
@@ -939,13 +1118,12 @@ final class _FakeEngine implements TranslationEngine {
 
   @override
   Stream<TranslationEvent> translate(TranslationRequest request) async* {
-    requestedUnitIds.add(request.unit.id);
-    yield TranslationCompleted(
-      TranslatedUnit(
-        unitId: request.unit.id,
-        text: 'translated ${request.unit.sourceText}',
-      ),
-    );
+    for (final unit in request.units) {
+      requestedUnitIds.add(unit.id);
+      yield TranslationCompleted(
+        TranslatedUnit(unitId: unit.id, text: 'translated ${unit.sourceText}'),
+      );
+    }
   }
 
   @override
@@ -966,7 +1144,9 @@ final class _PauseOnceEngine implements TranslationEngine {
 
   @override
   Stream<TranslationEvent> translate(TranslationRequest request) async* {
-    requestedUnitIds.add(request.unit.id);
+    for (final u in request.units) {
+      requestedUnitIds.add(u.id);
+    }
     if (!_pausedOnce) {
       _pausedOnce = true;
       firstRequestStarted.complete();
@@ -974,12 +1154,11 @@ final class _PauseOnceEngine implements TranslationEngine {
       yield const TranslationCancelled();
       return;
     }
-    yield TranslationCompleted(
-      TranslatedUnit(
-        unitId: request.unit.id,
-        text: 'translated ${request.unit.sourceText}',
-      ),
-    );
+    for (final unit in request.units) {
+      yield TranslationCompleted(
+        TranslatedUnit(unitId: unit.id, text: 'translated ${unit.sourceText}'),
+      );
+    }
   }
 
   @override
@@ -998,16 +1177,18 @@ final class _FailOnceEngine implements TranslationEngine {
 
   @override
   Stream<TranslationEvent> translate(TranslationRequest request) async* {
-    requestedUnitIds.add(request.unit.id);
-    if (!_failed && request.unit.id == unitToFail) {
+    for (final u in request.units) {
+      requestedUnitIds.add(u.id);
+    }
+    if (!_failed && request.units.first.id == unitToFail) {
       _failed = true;
       yield const TranslationFailed('simulated failure');
       return;
     }
     yield TranslationCompleted(
       TranslatedUnit(
-        unitId: request.unit.id,
-        text: 'translated ${request.unit.sourceText}',
+        unitId: request.units.first.id,
+        text: 'translated ${request.units.first.sourceText}',
       ),
     );
   }
@@ -1031,15 +1212,17 @@ final class _SelectiveFailureEngine implements TranslationEngine {
 
   @override
   Stream<TranslationEvent> translate(TranslationRequest request) async* {
-    requestedUnitIds.add(request.unit.id);
-    if (failedUnitIds.contains(request.unit.id)) {
+    for (final u in request.units) {
+      requestedUnitIds.add(u.id);
+    }
+    if (failedUnitIds.any(request.units.map((u) => u.id).contains)) {
       yield const TranslationFailed('simulated engine failure');
       return;
     }
     yield TranslationCompleted(
       TranslatedUnit(
-        unitId: request.unit.id,
-        text: 'translated ${request.unit.sourceText}',
+        unitId: request.units.first.id,
+        text: 'translated ${request.units.first.sourceText}',
       ),
     );
   }
@@ -1085,6 +1268,7 @@ final class _ControlledBookConverter implements BookConverter {
     required String executable,
     required File input,
     required File output,
+    List<String> extraArguments = const [],
   }) => throw UnsupportedError('Conversion is not used by this test.');
 }
 
@@ -1103,6 +1287,7 @@ final class _FakeBookConverter implements BookConverter {
     required String executable,
     required File input,
     required File output,
+    List<String> extraArguments = const [],
   }) async {
     conversions.add((input.path, output.path));
     await output.parent.create(recursive: true);
@@ -1120,5 +1305,6 @@ final class _MissingBookConverter implements BookConverter {
     required String executable,
     required File input,
     required File output,
+    List<String> extraArguments = const [],
   }) => throw StateError('convert should not be called');
 }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Divider, SelectableText;
@@ -9,6 +8,7 @@ import '../ebook/calibre_service.dart';
 import '../jobs/job_controller.dart';
 import '../l10n/app_localizations.dart';
 import '../settings/app_settings.dart';
+import '../translation/cli_executable_resolver.dart';
 
 final class SettingsPage extends StatefulWidget {
   const SettingsPage({required this.controller, super.key});
@@ -29,7 +29,7 @@ final class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _calibreController;
   var _saving = false;
   var _saved = false;
-  bool? _codexAvailable;
+  CliCheckResult? _codexCheckResult;
   Timer? _codexCheckTimer;
   var _codexCheckGeneration = 0;
 
@@ -60,6 +60,10 @@ final class _SettingsPageState extends State<SettingsPage> {
     super.dispose();
   }
 
+  bool get _usesCliExecutable =>
+      _provider == TranslationProvider.codexCli ||
+      _provider == TranslationProvider.piCli;
+
   void _loadProvider() {
     final model = widget.controller.settings.model(_provider);
     _baseUrlController.text = model.baseUrl;
@@ -68,30 +72,25 @@ final class _SettingsPageState extends State<SettingsPage> {
     _executableController.text = model.executable;
     _promptController.text = model.prompt;
     _saved = false;
-    if (_provider == TranslationProvider.codexCli) {
+    if (_usesCliExecutable) {
       _scheduleCodexCheck();
     }
   }
 
   void _scheduleCodexCheck() {
     _codexCheckTimer?.cancel();
-    _codexAvailable = null;
+    _codexCheckResult = null;
     final generation = ++_codexCheckGeneration;
+    final defaultCommand = _provider == TranslationProvider.piCli
+        ? 'pi'
+        : 'codex';
     _codexCheckTimer = Timer(const Duration(milliseconds: 250), () async {
-      final executable = _executableController.text.trim();
-      var available = false;
-      if (executable.isNotEmpty) {
-        try {
-          final result = await Process.run(executable, [
-            '--version',
-          ]).timeout(const Duration(seconds: 3));
-          available = result.exitCode == 0;
-        } on Object {
-          available = false;
-        }
-      }
+      final result = await checkCliAvailable(
+        _executableController.text,
+        defaultCommand: defaultCommand,
+      );
       if (mounted && generation == _codexCheckGeneration) {
-        setState(() => _codexAvailable = available);
+        setState(() => _codexCheckResult = result);
       }
     });
   }
@@ -111,12 +110,11 @@ final class _SettingsPageState extends State<SettingsPage> {
                 style: MacosTheme.of(context).typography.title2,
               ),
               const SizedBox(height: 6),
-              Text(
-                _provider == TranslationProvider.codexCli
-                    ? context.l10n.t('cliNote')
-                    : context.l10n.t('secretNote'),
-                style: MacosTheme.of(context).typography.subheadline,
-              ),
+              Text(switch (_provider) {
+                TranslationProvider.codexCli => context.l10n.t('cliNote'),
+                TranslationProvider.piCli => context.l10n.t('piNote'),
+                _ => context.l10n.t('secretNote'),
+              }, style: MacosTheme.of(context).typography.subheadline),
               const SizedBox(height: 28),
               _SettingsRow(
                 label: context.l10n.t('provider'),
@@ -140,7 +138,7 @@ final class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
               ),
-              if (_provider == TranslationProvider.codexCli) ...[
+              if (_usesCliExecutable) ...[
                 const SizedBox(height: 16),
                 _SettingsRow(
                   label: context.l10n.t('executable'),
@@ -149,7 +147,9 @@ final class _SettingsPageState extends State<SettingsPage> {
                       Expanded(
                         child: MacosTextField(
                           controller: _executableController,
-                          placeholder: 'codex',
+                          placeholder: _provider == TranslationProvider.piCli
+                              ? 'pi'
+                              : 'codex',
                           onChanged: (_) {
                             setState(() => _saved = false);
                             _scheduleCodexCheck();
@@ -157,17 +157,52 @@ final class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      if (_codexAvailable == null)
+                      if (_codexCheckResult == null)
                         Text(
                           context.l10n.t('codexChecking'),
                           style: MacosTheme.of(context).typography.caption1,
                         )
-                      else if (!_codexAvailable!)
+                      else if (!_codexCheckResult!.available)
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                context.l10n.t(
+                                  _provider == TranslationProvider.piCli
+                                      ? 'piMissing'
+                                      : 'codexMissing',
+                                ),
+                                style: MacosTheme.of(context)
+                                    .typography
+                                    .caption1
+                                    .copyWith(
+                                      color: MacosColors.systemRedColor,
+                                    ),
+                              ),
+                              if (_codexCheckResult!
+                                  .diagnostics
+                                  .isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                SelectableText(
+                                  _codexCheckResult!.diagnostics,
+                                  style: MacosTheme.of(context)
+                                      .typography
+                                      .caption2
+                                      .copyWith(
+                                        color: MacosColors.systemGrayColor,
+                                      ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      else
                         Flexible(
                           child: Text(
-                            context.l10n.t('codexMissing'),
+                            '✓ ${_codexCheckResult!.resolvedPath}',
                             style: MacosTheme.of(context).typography.caption1
-                                .copyWith(color: MacosColors.systemRedColor),
+                                .copyWith(color: MacosColors.systemGreenColor),
                           ),
                         ),
                     ],
@@ -189,11 +224,13 @@ final class _SettingsPageState extends State<SettingsPage> {
                 label: context.l10n.t('model'),
                 child: MacosTextField(
                   controller: _modelController,
-                  placeholder: 'Model name',
+                  placeholder: _usesCliExecutable
+                      ? context.l10n.t('cliModelPlaceholder')
+                      : 'Model name',
                   onChanged: (_) => setState(() => _saved = false),
                 ),
               ),
-              if (_provider != TranslationProvider.codexCli) ...[
+              if (!_usesCliExecutable) ...[
                 const SizedBox(height: 16),
                 _SettingsRow(
                   label: context.l10n.t('apiKey'),

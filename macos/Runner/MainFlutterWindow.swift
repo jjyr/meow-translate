@@ -2,10 +2,23 @@ import Cocoa
 import FlutterMacOS
 import UserNotifications
 
+/// The Dart runtime's process exit-code handler writes child exit codes into
+/// an internal pipe whose read end may already be closed. The resulting EPIPE
+/// is expected and handled inside the runtime, but the accompanying SIGPIPE
+/// still terminates the whole app while the signal mask is being restored
+/// (a Dart SDK race, dart-lang/sdk process_macos.cc ExitCodeHandlerEntry).
+/// Spawning ebook-convert and CLI translation engines is core to Meow, so
+/// ignore SIGPIPE process-wide; failed writes surface as EPIPE errors instead.
+let _ignoreSigpipe: Void = {
+  signal(SIGPIPE, SIG_IGN)
+  return ()
+}()
+
 class MainFlutterWindow: NSWindow {
   private var securityScopedURLs: [String: URL] = [:]
 
   override func awakeFromNib() {
+    _ = _ignoreSigpipe
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController

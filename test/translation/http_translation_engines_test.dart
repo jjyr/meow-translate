@@ -25,7 +25,7 @@ void main() {
 
   setUp(() {
     request = TranslationRequest(
-      unit: unit,
+      units: [unit],
       targetLanguage: 'Simplified Chinese',
       prompt: 'Translate.',
     );
@@ -131,7 +131,7 @@ void main() {
     final eventsFuture = engine
         .translate(
           TranslationRequest(
-            unit: unit,
+            units: [unit],
             targetLanguage: 'Simplified Chinese',
             prompt: 'Translate.',
             cancellationToken: token,

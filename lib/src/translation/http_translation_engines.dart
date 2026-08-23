@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import 'translation_engine.dart';
 import 'translation_models.dart';
+import 'unit_batch.dart';
 
 abstract base class HttpTranslationEngine implements TranslationEngine {
   HttpTranslationEngine({
@@ -39,11 +40,14 @@ abstract base class HttpTranslationEngine implements TranslationEngine {
     'Accept': 'text/event-stream',
   };
 
-  String buildInput(TranslationRequest request) => request.unit.sourceText;
+  String buildInput(TranslationRequest request) => request.units.length == 1
+      ? request.units.first.sourceText
+      : UnitBatch(request.units).buildSourceSection();
 
   String buildInstructions(TranslationRequest request) {
     final customPrompt = request.prompt.trim();
-    return '''
+    if (request.units.length == 1) {
+      return '''
 $customPrompt
 
 Target language: ${request.targetLanguage}
@@ -52,15 +56,29 @@ Response protocol (overrides any earlier output-format instruction):
 Return only the translated plain text for the single source unit.
 Do not return JSON, identifiers, labels, commentary, quotes, or Markdown fences.
 ''';
+    }
+    return '''
+$customPrompt
+
+Target language: ${request.targetLanguage}
+
+Response protocol (overrides any earlier output-format instruction):
+The user message contains numbered segments separated by marker lines such as <<<1>>>.
+Translate every segment into the target language.
+Repeat each marker line exactly as written, in the same order, followed only by
+that segment's translated plain text.
+Do not merge, split, skip, or reorder segments. Do not translate the markers.
+''';
   }
 
-  TranslatedUnit parseResult(String raw, TranslationRequest request) {
-    if (raw.trim().isEmpty) {
+  List<TranslatedUnit> parseResult(String raw, TranslationRequest request) {
+    final completed = mapResponseToUnits(response: raw, units: request.units);
+    if (completed == null) {
       throw const TranslationEngineException(
-        'The model returned an empty translation.',
+        'The model response could not be mapped back to the requested units.',
       );
     }
-    return TranslatedUnit(unitId: request.unit.id, text: raw);
+    return completed;
   }
 
   Future<http.StreamedResponse> send(
@@ -252,7 +270,9 @@ base class OpenAiCompatibleTranslationEngine extends HttpTranslationEngine {
         buffer.write(text);
         yield TranslationDelta(text);
       }
-      yield TranslationCompleted(parseResult(buffer.toString(), request));
+      for (final unit in parseResult(buffer.toString(), request)) {
+        yield TranslationCompleted(unit);
+      }
     } catch (error) {
       if (request.cancellationToken.isCancelled ||
           error is TranslationCancelledException) {

@@ -105,6 +105,7 @@ final class _RecordingBookConverter implements BookConverter {
     required String executable,
     required File input,
     required File output,
+    List<String> extraArguments = const [],
   }) {
     throw UnsupportedError('Conversion is not used by this test.');
   }

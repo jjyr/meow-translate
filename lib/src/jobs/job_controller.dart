@@ -15,6 +15,7 @@ import '../settings/settings_repository.dart';
 import '../storage/app_paths.dart';
 import '../translation/http_translation_engines.dart';
 import '../translation/codex_cli_translation_engine.dart';
+import '../translation/pi_cli_translation_engine.dart';
 import '../translation/translation_engine.dart';
 import '../translation/translation_models.dart';
 import 'job_repository.dart';
@@ -32,6 +33,8 @@ final class JobController extends ChangeNotifier {
     required this.jobRepository,
     required this.desktopServices,
     this.maximumConcurrentJobs = 2,
+    this.maximumBatchCharacters = 4000,
+    this.maximumBatchUnits = 30,
     this.outputFileAllocator = const OutputFileAllocator(),
     BookConverter? bookConverter,
     JobLogRepository? jobLogRepository,
@@ -48,12 +51,18 @@ final class JobController extends ChangeNotifier {
   final JobRepository jobRepository;
   final DesktopServices desktopServices;
   final int maximumConcurrentJobs;
+
+  /// Translation batches pack queued units until either bound is reached;
+  /// individual units are never split across batches.
+  final int maximumBatchCharacters;
+  final int maximumBatchUnits;
   final OutputFileAllocator outputFileAllocator;
   final JobLogRepository jobLogRepository;
   final EbookCodec _codec;
   final BookConverter _bookConverter;
   final TranslationEngineFactory _translationEngineFactory;
   final Set<String> _runningJobIds = {};
+  final Map<String, int> _runGenerations = {};
   final Set<String> _abandonRequested = {};
   final Set<String> _pauseRequested = {};
   final Map<String, TranslationCancellationToken> _cancellationTokens = {};
@@ -340,15 +349,27 @@ final class JobController extends ChangeNotifier {
   void _pump() {
     while (_runningJobIds.length < maximumConcurrentJobs) {
       final next = jobs
-          .where((job) => job.status == TranslationJobStatus.queued)
+          .where(
+            (job) =>
+                job.status == TranslationJobStatus.queued &&
+                !_runningJobIds.contains(job.id),
+          )
           .firstOrNull;
       if (next == null) {
         return;
       }
       _runningJobIds.add(next.id);
+      final generation = (_runGenerations[next.id] ?? 0) + 1;
+      _runGenerations[next.id] = generation;
       unawaited(
         _run(next.id).whenComplete(() {
-          _runningJobIds.remove(next.id);
+          // A resumed or retried run may already own the slot; only the owner
+          // generation may release it, otherwise the stale completion of a
+          // paused run releases the active run's marker and the same queued
+          // job gets started twice.
+          if (_runGenerations[next.id] == generation) {
+            _runningJobIds.remove(next.id);
+          }
           _pump();
         }),
       );
@@ -438,10 +459,228 @@ final class JobController extends ChangeNotifier {
         return;
       }
       final modelSettings = settings.model(job.provider);
+      final targetLanguage = job.targetLanguage;
       TranslationEngine? engine;
       var consecutiveFailures = 0;
       var circuitBreakerOpened = false;
+
+      // Translates one unit on its own. Used as the fallback whenever a batch
+      // response cannot be mapped back, and for the failure accounting below.
+      // Returns true when the outer translation loop must stop.
+      Future<bool> runSingle(TranslationUnit unit) async {
+        await _log(jobId, 'Translating unit ${unit.id}.');
+
+        engine ??= _translationEngineFactory(modelSettings);
+        TranslationCompleted? completed;
+        TranslationFailed? failed;
+        await for (final event in engine!.translate(
+          TranslationRequest(
+            units: [unit],
+            targetLanguage: targetLanguage,
+            prompt: modelSettings.prompt,
+            cancellationToken: cancellationToken,
+          ),
+        )) {
+          if (event is TranslationCompleted) {
+            completed = event;
+          } else if (event is TranslationFailed) {
+            failed = event;
+          } else if (event is TranslationCancelled) {
+            break;
+          }
+        }
+
+        if (await _stopIfAbandoned(jobId)) {
+          return true;
+        }
+        if (await _stopIfPaused(jobId)) {
+          return true;
+        }
+        if (failed != null || completed == null) {
+          final current = jobById(jobId);
+          if (current == null) return true;
+          final failedIds = {...current.failedUnitIds, unit.id};
+          final message =
+              failed?.message ?? 'The translation ended unexpectedly.';
+          await _replace(
+            current.copyWith(failedUnitIds: failedIds, errorMessage: message),
+          );
+          await _log(
+            jobId,
+            'Unit ${unit.id} failed: $message',
+            level: JobLogLevel.error,
+          );
+          engine?.close();
+          engine = null;
+          consecutiveFailures++;
+          if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
+            circuitBreakerOpened = true;
+            await _log(
+              jobId,
+              'Translation stopped after $consecutiveFailures consecutive '
+              'engine failures. Retry the failed units after checking the '
+              'translation engine settings.',
+              level: JobLogLevel.warning,
+            );
+            return true;
+          }
+          return false;
+        }
+
+        consecutiveFailures = 0;
+        final translated = completed.unit;
+        if (translated.unitId != unit.id) {
+          throw StateError('The engine omitted translation unit ${unit.id}.');
+        }
+        await session.saveTranslation(unit, translated);
+        final current = jobById(jobId);
+        if (current == null || await _stopIfAbandoned(jobId)) {
+          return true;
+        }
+        if (!await _replace(
+          current.copyWith(
+            completedUnitIds: {...current.completedUnitIds, unit.id},
+            failedUnitIds: {...current.failedUnitIds}..remove(unit.id),
+            clearError: true,
+          ),
+        )) {
+          return true;
+        }
+        await _log(jobId, 'Unit ${unit.id} translated successfully.');
+        return false;
+      }
+
+      // Translates several units in one request. If the response cannot be
+      // mapped back to every unit, falls back to single-unit requests so one
+      // malformed batch never blocks progress. Returns true to stop.
+      Future<bool> runBatch(List<TranslationUnit> batch) async {
+        if (batch.isEmpty) return false;
+        engine ??= _translationEngineFactory(modelSettings);
+        await _log(
+          jobId,
+          batch.length == 1
+              ? 'Translating unit ${batch.first.id}.'
+              : 'Translating ${batch.length} units in one batch.',
+        );
+
+        TranslationFailed? failed;
+        var cancelled = false;
+        final results = <String, TranslatedUnit>{};
+        await for (final event in engine!.translate(
+          TranslationRequest(
+            units: batch,
+            targetLanguage: targetLanguage,
+            prompt: modelSettings.prompt,
+            cancellationToken: cancellationToken,
+          ),
+        )) {
+          if (event is TranslationCompleted) {
+            results[event.unit.unitId] = event.unit;
+          } else if (event is TranslationFailed) {
+            failed = event;
+          } else if (event is TranslationCancelled) {
+            cancelled = true;
+            break;
+          }
+        }
+
+        if (await _stopIfAbandoned(jobId)) return true;
+        if (await _stopIfPaused(jobId)) return true;
+        if (cancelled) return true;
+
+        final untranslated = [
+          for (final unit in batch)
+            if (!results.containsKey(unit.id)) unit,
+        ];
+        if (failed == null && untranslated.isEmpty) {
+          consecutiveFailures = 0;
+          var current = jobById(jobId);
+          if (current == null) return true;
+          for (final entry in results.entries) {
+            final unit = batch.firstWhere((item) => item.id == entry.key);
+            await session.saveTranslation(unit, entry.value);
+          }
+          current = jobById(jobId);
+          if (current == null || await _stopIfAbandoned(jobId)) return true;
+          if (!await _replace(
+            current.copyWith(
+              completedUnitIds: {...current.completedUnitIds, ...results.keys},
+              failedUnitIds: {
+                ...current.failedUnitIds.where(
+                  (id) => !results.keys.contains(id),
+                ),
+              },
+              clearError: true,
+            ),
+          )) {
+            return true;
+          }
+          await _log(
+            jobId,
+            'Batch of ${batch.length} units translated successfully.',
+          );
+          return false;
+        }
+
+        if (failed != null) {
+          final current = jobById(jobId);
+          if (current != null) {
+            await _replace(
+              current.copyWith(
+                failedUnitIds: {
+                  ...current.failedUnitIds,
+                  ...untranslated.map((unit) => unit.id),
+                },
+                errorMessage: failed.message,
+              ),
+            );
+          }
+          await _log(
+            jobId,
+            'Batch failed: ${failed.message}',
+            level: JobLogLevel.error,
+          );
+          engine?.close();
+          engine = null;
+          consecutiveFailures++;
+          if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
+            circuitBreakerOpened = true;
+            await _log(
+              jobId,
+              'Translation stopped after $consecutiveFailures consecutive '
+              'engine failures. Retry the failed units after checking the '
+              'translation engine settings.',
+              level: JobLogLevel.warning,
+            );
+            return true;
+          }
+        } else if (untranslated.isNotEmpty) {
+          // No engine-level failure, but the response did not cover every
+          // unit (e.g. mangled markers): retry the missing ones individually.
+          await _log(
+            jobId,
+            'The batched response did not cover ${untranslated.length} '
+            'unit(s); retrying them individually.',
+            level: JobLogLevel.warning,
+          );
+          for (final unit in untranslated) {
+            if (await runSingle(unit)) return true;
+          }
+        }
+        return false;
+      }
+
       try {
+        var pending = <TranslationUnit>[];
+        var pendingCharacters = 0;
+        var stopped = false;
+        Future<bool> flushPending() async {
+          final halt = await runBatch(pending);
+          pending = [];
+          pendingCharacters = 0;
+          return halt;
+        }
+
         await for (final unit in session.readTranslationUnits()) {
           job = jobById(jobId);
           if (job == null ||
@@ -452,82 +691,54 @@ final class JobController extends ChangeNotifier {
           if (job.completedUnitIds.contains(unit.id)) {
             continue;
           }
-          await _log(jobId, 'Translating unit ${unit.id}.');
-
-          engine ??= _translationEngineFactory(modelSettings);
-          TranslationCompleted? completed;
-          TranslationFailed? failed;
-          await for (final event in engine.translate(
-            TranslationRequest(
-              unit: unit,
-              targetLanguage: job.targetLanguage,
-              prompt: modelSettings.prompt,
-              cancellationToken: cancellationToken,
+          final exceedsBudget =
+              pending.isNotEmpty &&
+              pendingCharacters + unit.sourceText.length >
+                  maximumBatchCharacters;
+          final exceedsCount = pending.length >= maximumBatchUnits;
+          if (exceedsBudget || exceedsCount) {
+            // Break instead of returning so the shared post-processing below
+            // still records the interrupted-batch state.
+            if (await flushPending()) {
+              stopped = true;
+              break;
+            }
+          }
+          pending = [...pending, unit];
+          pendingCharacters += unit.sourceText.length;
+        }
+        if (!stopped && pending.isNotEmpty) {
+          if (await flushPending()) {
+            stopped = true;
+          }
+        }
+        if (stopped) {
+          if (await _stopIfAbandoned(jobId) || await _stopIfPaused(jobId)) {
+            return;
+          }
+          job = jobById(jobId);
+          if (job == null || job.status != TranslationJobStatus.translating) {
+            return;
+          }
+          if (!await _replace(
+            job.copyWith(
+              status: TranslationJobStatus.waitingForAction,
+              errorMessage: circuitBreakerOpened
+                  ? 'Translation stopped after repeated engine failures. '
+                        '${job.failedUnitIds.length} unit(s) failed; check the '
+                        'engine settings and retry the failed units.'
+                  : '${job.failedUnitIds.length} translation unit(s) failed.',
             ),
           )) {
-            if (event is TranslationCompleted) {
-              completed = event;
-            } else if (event is TranslationFailed) {
-              failed = event;
-            } else if (event is TranslationCancelled) {
-              break;
-            }
-          }
-
-          if (await _stopIfAbandoned(jobId)) {
             return;
           }
-          if (await _stopIfPaused(jobId)) {
-            return;
-          }
-          if (failed != null || completed == null) {
-            final failedIds = {...job.failedUnitIds, unit.id};
-            final message =
-                failed?.message ?? 'The translation ended unexpectedly.';
-            await _replace(
-              job.copyWith(failedUnitIds: failedIds, errorMessage: message),
-            );
-            await _log(
-              jobId,
-              'Unit ${unit.id} failed: $message',
-              level: JobLogLevel.error,
-            );
-            engine.close();
-            engine = null;
-            consecutiveFailures++;
-            if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
-              circuitBreakerOpened = true;
-              await _log(
-                jobId,
-                'Translation stopped after $consecutiveFailures consecutive '
-                'engine failures. Retry the failed units after checking the '
-                'translation engine settings.',
-                level: JobLogLevel.warning,
-              );
-              break;
-            }
-            continue;
-          }
-
-          consecutiveFailures = 0;
-          final translated = completed.unit;
-          if (translated.unitId != unit.id) {
-            throw StateError('The engine omitted translation unit ${unit.id}.');
-          }
-          await session.saveTranslation(unit, translated);
-          job = jobById(jobId);
-          if (job == null || await _stopIfAbandoned(jobId)) {
-            return;
-          }
-          job = job.copyWith(
-            completedUnitIds: {...job.completedUnitIds, unit.id},
-            failedUnitIds: {...job.failedUnitIds}..remove(unit.id),
-            clearError: true,
+          await _log(
+            jobId,
+            'Translation stopped with ${job.failedUnitIds.length} failed '
+            'unit(s).',
+            level: JobLogLevel.warning,
           );
-          if (!await _replace(job)) {
-            return;
-          }
-          await _log(jobId, 'Unit ${unit.id} translated successfully.');
+          return;
         }
       } finally {
         engine?.close();
@@ -536,7 +747,8 @@ final class JobController extends ChangeNotifier {
       job = jobById(jobId);
       if (job == null ||
           await _stopIfAbandoned(jobId) ||
-          await _stopIfPaused(jobId)) {
+          await _stopIfPaused(jobId) ||
+          job.status != TranslationJobStatus.translating) {
         return;
       }
       if (job.failedUnitIds.isNotEmpty) {
@@ -620,7 +832,9 @@ final class JobController extends ChangeNotifier {
           await _cancelOutputReservation(jobId, reservation);
           return;
         }
-        if (job.sourceFormat.requiresCalibre && job.preserveSourceFormat) {
+        if (job.sourceFormat.requiresCalibre &&
+            job.preserveSourceFormat &&
+            job.sourceFormat.canPreserveSourceFormat) {
           final translatedEpub = File(
             path.join(paths.workspaceFor(jobId).path, 'translated.epub'),
           );
@@ -729,7 +943,8 @@ final class JobController extends ChangeNotifier {
       final job = jobById(jobId);
       if (job != null &&
           job.status != TranslationJobStatus.abandoned &&
-          job.status != TranslationJobStatus.paused) {
+          job.status != TranslationJobStatus.paused &&
+          job.status != TranslationJobStatus.queued) {
         await _replace(
           job.copyWith(
             status: TranslationJobStatus.waitingForAction,
@@ -805,6 +1020,9 @@ final class JobController extends ChangeNotifier {
             executable: installation.executable,
             input: File(sourceAccess.resolvedPath),
             output: intermediate,
+            extraArguments: job.sourceFormat == BookFormat.pdf
+                ? const ['--enable-heuristics']
+                : const [],
           );
           await _log(jobId, 'Input conversion completed.');
         } else {
@@ -1049,6 +1267,13 @@ final class JobController extends ChangeNotifier {
         !allowPausedTransition) {
       return false;
     }
+    if (current.status == TranslationJobStatus.queued &&
+        (updated.status == TranslationJobStatus.waitingForAction ||
+            updated.status == TranslationJobStatus.repacking ||
+            updated.status == TranslationJobStatus.convertingOutput ||
+            updated.status == TranslationJobStatus.completed)) {
+      return false;
+    }
     jobs[index] = updated;
     await _persist();
     return true;
@@ -1077,6 +1302,10 @@ TranslationEngine createTranslationEngine(ModelSettings modelSettings) {
       model: modelSettings.model,
     ),
     TranslationProvider.codexCli => CodexCliTranslationEngine(
+      executable: modelSettings.executable,
+      model: modelSettings.model,
+    ),
+    TranslationProvider.piCli => PiCliTranslationEngine(
       executable: modelSettings.executable,
       model: modelSettings.model,
     ),

@@ -38,13 +38,16 @@ final class TranslationUnit {
 
 final class TranslationRequest {
   TranslationRequest({
-    required this.unit,
+    required List<TranslationUnit> units,
     required this.targetLanguage,
     required this.prompt,
     TranslationCancellationToken? cancellationToken,
-  }) : cancellationToken = cancellationToken ?? TranslationCancellationToken();
+  }) : units = List.unmodifiable(units),
+       cancellationToken = cancellationToken ?? TranslationCancellationToken();
 
-  final TranslationUnit unit;
+  /// One request may carry a batch of units; engines frame them with
+  /// program-controlled markers and map the response back per unit.
+  final List<TranslationUnit> units;
   final String targetLanguage;
   final String prompt;
   final TranslationCancellationToken cancellationToken;

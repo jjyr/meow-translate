@@ -17,11 +17,16 @@ abstract interface class BookConverter {
     required String executable,
     required File input,
     required File output,
+    List<String> extraArguments,
   });
 }
 
 final class CalibreService implements BookConverter {
-  const CalibreService({this.detectionTimeout = const Duration(seconds: 5)});
+  const CalibreService({
+    this.detectionTimeout = const Duration(seconds: 5),
+    this.conversionTimeout = const Duration(minutes: 20),
+    this.maximumConversionOutputCharacters = 128 * 1024,
+  });
 
   static const installCommand = 'brew install --cask calibre';
   static const applicationExecutable =
@@ -29,6 +34,12 @@ final class CalibreService implements BookConverter {
   static const _terminationGracePeriod = Duration(milliseconds: 250);
 
   final Duration detectionTimeout;
+
+  /// A damaged input file can make the converter error-loop forever. Bound
+  /// the conversion so the job fails instead of exhausting memory.
+  final Duration conversionTimeout;
+
+  final int maximumConversionOutputCharacters;
 
   @override
   Future<CalibreInstallation?> detect({String customExecutable = ''}) async {
@@ -176,10 +187,12 @@ final class CalibreService implements BookConverter {
   }
 
   @override
+  @override
   Future<void> convert({
     required String executable,
     required File input,
     required File output,
+    List<String> extraArguments = const [],
   }) async {
     if (!await input.exists()) {
       throw FileSystemException(
@@ -200,20 +213,35 @@ final class CalibreService implements BookConverter {
       final process = await Process.start(executable, [
         input.path,
         temporaryOutput.path,
+        ...extraArguments,
       ]);
-      final stdoutFuture = process.stdout
-          .transform(const SystemEncoding().decoder)
-          .join();
-      final stderrFuture = process.stderr
-          .transform(const SystemEncoding().decoder)
-          .join();
-      final exitCode = await process.exitCode;
-      final stdout = await stdoutFuture;
-      final stderr = await stderrFuture;
+      // The converter output must be bounded: a pathological input file can
+      // make pdftohtml error-loop and flood the streams.
+      final stdout = _BoundedProcessOutput(
+        process.stdout,
+        maximumLength: maximumConversionOutputCharacters,
+      );
+      final stderr = _BoundedProcessOutput(
+        process.stderr,
+        maximumLength: maximumConversionOutputCharacters,
+      );
+      int exitCode;
+      try {
+        exitCode = await process.exitCode.timeout(conversionTimeout);
+      } on TimeoutException {
+        await _terminateAndReap(process);
+        await stdout.cancel();
+        await stderr.cancel();
+        throw BookConversionException(
+          'ebook-convert did not finish within '
+          '${conversionTimeout.inMinutes} minutes.',
+        );
+      }
+      await Future.wait([stdout.done, stderr.done]);
       if (exitCode != 0 || !await temporaryOutput.exists()) {
-        final details = stderr.trim().isNotEmpty
-            ? stderr.trim()
-            : stdout.trim();
+        final details = stderr.text.trim().isNotEmpty
+            ? stderr.text.trim()
+            : stdout.text.trim();
         throw BookConversionException(
           'ebook-convert failed with exit code $exitCode'
           '${details.isEmpty ? '.' : ': $details'}',
@@ -233,7 +261,10 @@ final class CalibreService implements BookConverter {
 }
 
 final class _BoundedProcessOutput {
-  _BoundedProcessOutput(Stream<List<int>> source) {
+  _BoundedProcessOutput(
+    Stream<List<int>> source, {
+    this.maximumLength = 16 * 1024,
+  }) {
     _subscription = source
         .transform(const SystemEncoding().decoder)
         .listen(
@@ -243,7 +274,7 @@ final class _BoundedProcessOutput {
         );
   }
 
-  static const _maximumLength = 16 * 1024;
+  final int maximumLength;
 
   final StringBuffer _buffer = StringBuffer();
   final Completer<void> _done = Completer<void>();
@@ -254,7 +285,7 @@ final class _BoundedProcessOutput {
   String get text => _buffer.toString();
 
   void _append(String value) {
-    final remaining = _maximumLength - _buffer.length;
+    final remaining = maximumLength - _buffer.length;
     if (remaining <= 0) {
       return;
     }

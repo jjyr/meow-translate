@@ -38,6 +38,31 @@ printf "translated text"
     );
   });
 
+  test('fails fast when Codex CLI error-loops and floods stdout', () async {
+    final executable = await _makeExecutable(
+      temporaryDirectory,
+      'flood.sh',
+      '''#!/bin/sh
+cat >/dev/null
+while true; do
+  printf '0123456789abcdef'
+done
+''',
+    );
+    final engine = CodexCliTranslationEngine(
+      executable: executable.path,
+      model: 'test-model',
+    );
+
+    final events = await engine
+        .translate(_request())
+        .timeout(const Duration(seconds: 30))
+        .toList();
+
+    final failed = events.whereType<TranslationFailed>().single;
+    expect(failed.message, contains('excessive output'));
+  });
+
   test('cancellation terminates the active Codex CLI process', () async {
     final marker = File('${temporaryDirectory.path}/started');
     final executable = await _makeExecutable(temporaryDirectory, 'stall.sh', '''
@@ -68,20 +93,22 @@ done
 TranslationRequest _request({
   TranslationCancellationToken? cancellationToken,
 }) => TranslationRequest(
-  unit: const TranslationUnit(
-    id: 'unit-1',
-    resourcePath: 'chapter.xhtml',
-    kind: 'p',
-    fragments: [
-      TranslationFragment(
-        id: 'fragment-1',
-        sourceText: 'Hello',
-        sourceHash: 'hash',
-        startOffset: 0,
-        endOffset: 5,
-      ),
-    ],
-  ),
+  units: const [
+    TranslationUnit(
+      id: 'unit-1',
+      resourcePath: 'chapter.xhtml',
+      kind: 'p',
+      fragments: [
+        TranslationFragment(
+          id: 'fragment-1',
+          sourceText: 'Hello',
+          sourceHash: 'hash',
+          startOffset: 0,
+          endOffset: 5,
+        ),
+      ],
+    ),
+  ],
   targetLanguage: 'French',
   prompt: 'Translate.',
   cancellationToken: cancellationToken,

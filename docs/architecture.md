@@ -90,7 +90,12 @@ abstract interface class TranslationEngine {
 ```
 
 Model-specific HTTP clients are implementation details. A request contains
-exactly one translation unit plus a cancellation token. An engine can emit
+a character-budgeted batch of whole translation units plus a cancellation
+token. Single-unit requests keep the original unframed plain-text contract;
+batched requests wrap every unit in numbered program-controlled markers that
+the response must repeat, and a response that cannot be mapped back to every
+unit makes the controller re-run the missing units as single-unit requests.
+An engine can emit
 plain-text token deltas, a completion, a failure, or cancellation. HTTP headers
 must arrive within 30 seconds, and an established stream may be idle for at
 most 90 seconds. Abandoning a job cancels the active request and closes its
