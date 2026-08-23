@@ -71,12 +71,14 @@ void main() {
       AppSettings.defaultTranslationConcurrency,
     );
     expect(
-      AppSettings.fromJson(AppSettings.defaults().toJson()
-        ..remove('translation_concurrency')).translationConcurrency,
+      AppSettings.fromJson(
+        AppSettings.defaults().toJson()..remove('translation_concurrency'),
+      ).translationConcurrency,
       AppSettings.defaultTranslationConcurrency,
     );
     expect(
-      AppSettings.defaults().copyWith(translationConcurrency: 9)
+      AppSettings.defaults()
+          .copyWith(translationConcurrency: 9)
           .translationConcurrency,
       AppSettings.maxTranslationConcurrency,
     );

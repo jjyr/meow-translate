@@ -511,10 +511,7 @@ final class JobController extends ChangeNotifier {
             final message =
                 failed?.message ?? 'The translation ended unexpectedly.';
             await _replace(
-              current.copyWith(
-                failedUnitIds: failedIds,
-                errorMessage: message,
-              ),
+              current.copyWith(failedUnitIds: failedIds, errorMessage: message),
             );
             await _log(
               jobId,
@@ -522,8 +519,7 @@ final class JobController extends ChangeNotifier {
               level: JobLogLevel.error,
             );
             consecutiveFailures++;
-            if (consecutiveFailures >=
-                _maximumConsecutiveTranslationFailures) {
+            if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
               circuitBreakerOpened = true;
               await _log(
                 jobId,
@@ -540,9 +536,7 @@ final class JobController extends ChangeNotifier {
           consecutiveFailures = 0;
           final translated = completed.unit;
           if (translated.unitId != unit.id) {
-            throw StateError(
-              'The engine omitted translation unit ${unit.id}.',
-            );
+            throw StateError('The engine omitted translation unit ${unit.id}.');
           }
           await session.saveTranslation(unit, translated);
           final current = jobById(jobId);
@@ -676,7 +670,9 @@ final class JobController extends ChangeNotifier {
               return true;
             }
             final growth = window.onSuccess();
-            final phase = growth.slowStart ? 'slow-start' : 'congestion-avoidance';
+            final phase = growth.slowStart
+                ? 'slow-start'
+                : 'congestion-avoidance';
             await _log(
               jobId,
               batch.length == 1
@@ -688,9 +684,7 @@ final class JobController extends ChangeNotifier {
           });
         }
 
-        Future<bool> handleMultiUnitFailure({
-          required String reason,
-        }) async {
+        Future<bool> handleMultiUnitFailure({required String reason}) async {
           if (await persistCompletions()) return true;
           final forceSingles = window.atFloor;
           return stateLock.protect(() async {
@@ -744,8 +738,7 @@ final class JobController extends ChangeNotifier {
               level: JobLogLevel.error,
             );
             consecutiveFailures++;
-            if (consecutiveFailures >=
-                _maximumConsecutiveTranslationFailures) {
+            if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
               circuitBreakerOpened = true;
               await _log(
                 jobId,
@@ -784,8 +777,7 @@ final class JobController extends ChangeNotifier {
               );
             }
             consecutiveFailures++;
-            if (consecutiveFailures >=
-                _maximumConsecutiveTranslationFailures) {
+            if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
               circuitBreakerOpened = true;
               await _log(
                 jobId,
@@ -896,32 +888,32 @@ final class JobController extends ChangeNotifier {
 
       final stopped = stopWorkers || circuitBreakerOpened;
       if (stopped) {
-          if (await _stopIfAbandoned(jobId) || await _stopIfPaused(jobId)) {
-            return;
-          }
-          job = jobById(jobId);
-          if (job == null || job.status != TranslationJobStatus.translating) {
-            return;
-          }
-          if (!await _replace(
-            job.copyWith(
-              status: TranslationJobStatus.waitingForAction,
-              errorMessage: circuitBreakerOpened
-                  ? 'Translation stopped after repeated engine failures. '
-                        '${job.failedUnitIds.length} unit(s) failed; check the '
-                        'engine settings and retry the failed units.'
-                  : '${job.failedUnitIds.length} translation unit(s) failed.',
-            ),
-          )) {
-            return;
-          }
-          await _log(
-            jobId,
-            'Translation stopped with ${job.failedUnitIds.length} failed '
-            'unit(s).',
-            level: JobLogLevel.warning,
-          );
+        if (await _stopIfAbandoned(jobId) || await _stopIfPaused(jobId)) {
           return;
+        }
+        job = jobById(jobId);
+        if (job == null || job.status != TranslationJobStatus.translating) {
+          return;
+        }
+        if (!await _replace(
+          job.copyWith(
+            status: TranslationJobStatus.waitingForAction,
+            errorMessage: circuitBreakerOpened
+                ? 'Translation stopped after repeated engine failures. '
+                      '${job.failedUnitIds.length} unit(s) failed; check the '
+                      'engine settings and retry the failed units.'
+                : '${job.failedUnitIds.length} translation unit(s) failed.',
+          ),
+        )) {
+          return;
+        }
+        await _log(
+          jobId,
+          'Translation stopped with ${job.failedUnitIds.length} failed '
+          'unit(s).',
+          level: JobLogLevel.warning,
+        );
+        return;
       }
 
       job = jobById(jobId);

@@ -42,10 +42,7 @@ void main() {
 
   group('mergePathEntries', () {
     test('keeps primary order and appends unique extras', () {
-      expect(
-        mergePathEntries('/a:/b', '/b:/c:/a'),
-        '/a:/b:/c',
-      );
+      expect(mergePathEntries('/a:/b', '/b:/c:/a'), '/a:/b:/c');
     });
 
     test('handles null and empty segments', () {
@@ -68,16 +65,19 @@ void main() {
       }
     });
 
-    test('PATH prefers Homebrew and real node installs over mise shims', () async {
-      final home = resolveUserHome();
-      final env = await buildCliEnvironment();
-      final dirs = (env['PATH'] ?? '').split(':');
-      final brew = dirs.indexOf('/opt/homebrew/bin');
-      final shims = dirs.indexOf('$home/.local/share/mise/shims');
-      if (brew >= 0 && shims >= 0) {
-        expect(brew, lessThan(shims));
-      }
-    });
+    test(
+      'PATH prefers Homebrew and real node installs over mise shims',
+      () async {
+        final home = resolveUserHome();
+        final env = await buildCliEnvironment();
+        final dirs = (env['PATH'] ?? '').split(':');
+        final brew = dirs.indexOf('/opt/homebrew/bin');
+        final shims = dirs.indexOf('$home/.local/share/mise/shims');
+        if (brew >= 0 && shims >= 0) {
+          expect(brew, lessThan(shims));
+        }
+      },
+    );
   });
 
   group('resolveCliLaunch', () {

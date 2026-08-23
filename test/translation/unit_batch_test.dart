@@ -73,7 +73,11 @@ void main() {
     );
 
     test('keeps a contiguous prefix when a later segment is missing', () {
-      final units = [_unit('u1', 'One'), _unit('u2', 'Two'), _unit('u3', 'Three')];
+      final units = [
+        _unit('u1', 'One'),
+        _unit('u2', 'Two'),
+        _unit('u3', 'Three'),
+      ];
       final mapped = mapResponseToUnits(
         response: '<<<1>>>\nUno\n<<<2>>>\nDos',
         units: units,
@@ -112,7 +116,11 @@ void main() {
     });
 
     test('stops the prefix at an empty segment body', () {
-      final units = [_unit('u1', 'One'), _unit('u2', 'Two'), _unit('u3', 'Three')];
+      final units = [
+        _unit('u1', 'One'),
+        _unit('u2', 'Two'),
+        _unit('u3', 'Three'),
+      ];
       final mapped = mapResponseToUnits(
         response: '<<<1>>>\nUno\n<<<2>>>\n   \n<<<3>>>\nTres',
         units: units,

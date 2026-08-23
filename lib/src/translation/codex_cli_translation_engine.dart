@@ -89,10 +89,7 @@ final class CodexCliTranslationEngine implements TranslationEngine {
         );
       }
       final raw = buffer.toString();
-      final completed = mapResponseToUnits(
-        response: raw,
-        units: request.units,
-      );
+      final completed = mapResponseToUnits(response: raw, units: request.units);
       if (completed.isEmpty) {
         throw TranslationEngineException(
           'Codex CLI returned a response that could not be mapped back to the '

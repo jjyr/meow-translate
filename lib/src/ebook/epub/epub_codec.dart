@@ -15,6 +15,7 @@ String _truncateDiagnostic(String text, [int limit = 500]) {
   if (trimmed.length <= limit) return trimmed;
   return '${trimmed.substring(0, limit)}…(truncated)';
 }
+
 final class EpubCodec implements EbookCodec {
   const EpubCodec({XhtmlSegmenter segmenter = const XhtmlSegmenter()})
     : _segmenter = segmenter;

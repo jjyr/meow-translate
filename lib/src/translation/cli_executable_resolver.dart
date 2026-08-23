@@ -176,9 +176,7 @@ Future<List<String>> _getUserToolPaths(String home) async {
     '$home/.npm/bin',
   ];
 
-  final shims = <String>[
-    '$home/.local/share/mise/shims',
-  ];
+  final shims = <String>['$home/.local/share/mise/shims'];
 
   // Scan mise node installs: ~/.local/share/mise/installs/node/*/bin
   final miseNodeBins = <String>[];
@@ -327,11 +325,11 @@ Future<String?> _resolveViaLoginShell(
   for (final shell in shells) {
     if (!await File(shell).exists()) continue;
     try {
-      final result = await Process.run(
-        shell,
-        ['-l', '-c', 'which ${shellQuote(command)}'],
-        environment: env,
-      ).timeout(const Duration(seconds: 5));
+      final result = await Process.run(shell, [
+        '-l',
+        '-c',
+        'which ${shellQuote(command)}',
+      ], environment: env).timeout(const Duration(seconds: 5));
       if (result.exitCode == 0) {
         final resolved = result.stdout.toString().trim();
         if (resolved.isNotEmpty && await _isRunnable(resolved)) {
@@ -522,9 +520,5 @@ Future<Process> startProcessViaLoginShell(
 ) async {
   final env = await buildCliEnvironment();
   final launch = await resolveCliLaunch(executable, arguments);
-  return Process.start(
-    launch.executable,
-    launch.arguments,
-    environment: env,
-  );
+  return Process.start(launch.executable, launch.arguments, environment: env);
 }

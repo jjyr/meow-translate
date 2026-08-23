@@ -693,7 +693,12 @@ void main() {
       AppSettings.defaults().copyWith(translationConcurrency: 2),
     );
     final session = _FakeSession(
-      units: [_unit('unit-1'), _unit('unit-2'), _unit('unit-3'), _unit('unit-4')],
+      units: [
+        _unit('unit-1'),
+        _unit('unit-2'),
+        _unit('unit-3'),
+        _unit('unit-4'),
+      ],
     );
     final gate = Completer<void>();
     var inFlight = 0;

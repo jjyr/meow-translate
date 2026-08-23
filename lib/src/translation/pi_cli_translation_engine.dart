@@ -97,10 +97,7 @@ JSON, or Markdown fences.
         );
       }
       final raw = buffer.toString();
-      final completed = mapResponseToUnits(
-        response: raw,
-        units: request.units,
-      );
+      final completed = mapResponseToUnits(response: raw, units: request.units);
       if (completed.isEmpty) {
         throw TranslationEngineException(
           'pi CLI returned a response that could not be mapped back to the '
