@@ -96,14 +96,16 @@ JSON, or Markdown fences.
           'pi CLI exited with code $exitCode: ${stderr.trim()}',
         );
       }
+      final raw = buffer.toString();
       final completed = mapResponseToUnits(
-        response: buffer.toString(),
+        response: raw,
         units: request.units,
       );
-      if (completed == null) {
-        throw const TranslationEngineException(
+      if (completed.isEmpty) {
+        throw TranslationEngineException(
           'pi CLI returned a response that could not be mapped back to the '
-          'requested units.',
+          'requested units.\n'
+          '${formatMappingFailureDiagnostic(units: request.units, response: raw)}',
         );
       }
       for (final unit in completed) {

@@ -73,9 +73,10 @@ Do not merge, split, skip, or reorder segments. Do not translate the markers.
 
   List<TranslatedUnit> parseResult(String raw, TranslationRequest request) {
     final completed = mapResponseToUnits(response: raw, units: request.units);
-    if (completed == null) {
-      throw const TranslationEngineException(
-        'The model response could not be mapped back to the requested units.',
+    if (completed.isEmpty) {
+      throw TranslationEngineException(
+        'The model response could not be mapped back to the requested units.\n'
+        '${formatMappingFailureDiagnostic(units: request.units, response: raw)}',
       );
     }
     return completed;

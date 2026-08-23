@@ -1,5 +1,38 @@
 import 'translation_models.dart';
 
+/// Per-unit source snippet length in mapping-failure diagnostics.
+const diagnosticSourceLimit = 500;
+
+/// Whole model response snippet length in mapping-failure diagnostics.
+const diagnosticResponseLimit = 2000;
+
+/// Truncates [text] for job logs / exception messages.
+String truncateForDiagnostic(String text, int limit) {
+  final trimmed = text.trim();
+  if (trimmed.length <= limit) return trimmed;
+  return '${trimmed.substring(0, limit)}…(truncated)';
+}
+
+/// Builds a compact input/output dump for mapping failures.
+String formatMappingFailureDiagnostic({
+  required List<TranslationUnit> units,
+  required String response,
+}) {
+  final buffer = StringBuffer();
+  buffer.writeln('units=${units.length}');
+  for (var index = 0; index < units.length; index++) {
+    final unit = units[index];
+    buffer.writeln(
+      'source[$index] id=${unit.id} '
+      '${truncateForDiagnostic(unit.sourceText, diagnosticSourceLimit)}',
+    );
+  }
+  buffer.write(
+    'response: ${truncateForDiagnostic(response, diagnosticResponseLimit)}',
+  );
+  return buffer.toString();
+}
+
 /// Builds the plain-text prompt sent to engines. A single unit keeps the
 /// original unframed format; larger batches wrap every unit in numbered
 /// program-controlled markers.
@@ -31,25 +64,27 @@ JSON, or Markdown fences.
       '${UnitBatch(units).buildSourceSection()}';
 }
 
-/// Maps raw model output back to one translated unit per input unit, or null
-/// when the response cannot be attributed with confidence.
-List<TranslatedUnit>? mapResponseToUnits({
+/// Maps raw model output back to translated units.
+///
+/// A single unit keeps the unframed whole-response format. Multi-unit batches
+/// accept the longest contiguous prefix of well-formed non-empty segments
+/// (`<<<1>>>`, `<<<2>>>`, …); the first missing, empty, duplicated, or
+/// out-of-range marker stops acceptance and later content is discarded.
+/// Returns an empty list when nothing can be salvaged.
+List<TranslatedUnit> mapResponseToUnits({
   required String response,
   required List<TranslationUnit> units,
 }) {
   final text = response.trim();
   if (text.isEmpty) {
-    return null;
+    return const [];
   }
   if (units.length == 1) {
     return [TranslatedUnit(unitId: units.first.id, text: text)];
   }
   final parsed = const UnitBatchResponseParser().parse(text, units);
-  if (parsed == null) {
-    return null;
-  }
   return [
-    for (var index = 0; index < units.length; index++)
+    for (var index = 0; index < parsed.length; index++)
       TranslatedUnit(unitId: units[index].id, text: parsed[index]),
   ];
 }
@@ -57,9 +92,8 @@ List<TranslatedUnit>? mapResponseToUnits({
 /// Program-controlled framing for translating several units in one model
 /// request. The model receives numbered marker lines around each source
 /// segment and is instructed to repeat the markers around each translation.
-/// The parser maps responses back to units and rejects anything that does not
-/// cover every segment exactly once, so callers can fall back to
-/// single-unit requests instead of writing misaligned text.
+/// The parser keeps a contiguous successful prefix so callers can save what
+/// mapped cleanly and retry only the remainder.
 
 final class UnitBatch {
   const UnitBatch(this.units);
@@ -88,9 +122,12 @@ final class UnitBatch {
 final class UnitBatchResponseParser {
   const UnitBatchResponseParser();
 
-  /// Returns one translated text per batch unit, or null when the response
-  /// cannot be mapped back with confidence.
-  List<String>? parse(String response, List<TranslationUnit> units) {
+  /// Returns the longest contiguous non-empty prefix of segment bodies.
+  ///
+  /// Parsing stops (and later response text is ignored) at the first
+  /// duplicated or out-of-range marker. Missing or empty segments truncate
+  /// the prefix at that index.
+  List<String> parse(String response, List<TranslationUnit> units) {
     final segments = <int, StringBuffer>{};
     final seenIndices = <int>{};
     var current = -1;
@@ -100,8 +137,8 @@ final class UnitBatchResponseParser {
       if (match != null) {
         final index = int.parse(match.group(1)!) - 1;
         if (index < 0 || index >= units.length || !seenIndices.add(index)) {
-          // Out-of-range or duplicated markers make the mapping ambiguous.
-          return null;
+          // Ambiguous marker: keep what was accepted before this line.
+          break;
         }
         current = index;
         segments[current] = StringBuffer();
@@ -112,17 +149,18 @@ final class UnitBatchResponseParser {
       }
     }
 
-    if (segments.length != units.length) {
-      return null;
-    }
+    final prefix = <String>[];
     for (var index = 0; index < units.length; index++) {
-      if (!segments.containsKey(index)) {
-        return null;
+      final buffer = segments[index];
+      if (buffer == null) {
+        break;
       }
+      final body = buffer.toString().trim();
+      if (body.isEmpty) {
+        break;
+      }
+      prefix.add(body);
     }
-    return [
-      for (var index = 0; index < units.length; index++)
-        segments[index]!.toString().trim(),
-    ];
+    return prefix;
   }
 }

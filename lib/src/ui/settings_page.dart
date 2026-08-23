@@ -27,6 +27,7 @@ final class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _executableController;
   late final TextEditingController _promptController;
   late final TextEditingController _calibreController;
+  var _concurrency = AppSettings.defaultTranslationConcurrency;
   var _saving = false;
   var _saved = false;
   CliCheckResult? _codexCheckResult;
@@ -44,6 +45,9 @@ final class _SettingsPageState extends State<SettingsPage> {
     _promptController = TextEditingController();
     _calibreController = TextEditingController(
       text: widget.controller.settings.calibreExecutable,
+    );
+    _concurrency = AppSettings.clampTranslationConcurrency(
+      widget.controller.settings.translationConcurrency,
     );
     _loadProvider();
   }
@@ -244,6 +248,58 @@ final class _SettingsPageState extends State<SettingsPage> {
               ],
               const SizedBox(height: 16),
               _SettingsRow(
+                label: context.l10n.t('concurrency'),
+                alignTop: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        PushButton(
+                          controlSize: ControlSize.small,
+                          secondary: true,
+                          onPressed:
+                              _concurrency <=
+                                  AppSettings.minTranslationConcurrency
+                              ? null
+                              : () => setState(() {
+                                  _concurrency--;
+                                  _saved = false;
+                                }),
+                          child: const Text('−'),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            '$_concurrency',
+                            style: MacosTheme.of(context).typography.title2,
+                          ),
+                        ),
+                        PushButton(
+                          controlSize: ControlSize.small,
+                          secondary: true,
+                          onPressed:
+                              _concurrency >=
+                                  AppSettings.maxTranslationConcurrency
+                              ? null
+                              : () => setState(() {
+                                  _concurrency++;
+                                  _saved = false;
+                                }),
+                          child: const Text('+'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      context.l10n.t('concurrencyHelp'),
+                      style: MacosTheme.of(context).typography.caption1,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              _SettingsRow(
                 label: context.l10n.t('guidance'),
                 alignTop: true,
                 child: Column(
@@ -388,6 +444,7 @@ final class _SettingsPageState extends State<SettingsPage> {
         .copyWith(
           lastProvider: _provider,
           calibreExecutable: _calibreController.text.trim(),
+          translationConcurrency: _concurrency,
         );
     await widget.controller.updateSettings(settings);
     if (mounted) {

@@ -14,6 +14,7 @@ import 'package:meow_translate/src/platform/desktop_services.dart';
 import 'package:meow_translate/src/settings/app_settings.dart';
 import 'package:meow_translate/src/settings/settings_repository.dart';
 import 'package:meow_translate/src/storage/app_paths.dart';
+import 'package:meow_translate/src/translation/batch_congestion_window.dart';
 import 'package:meow_translate/src/translation/translation_engine.dart';
 import 'package:meow_translate/src/translation/translation_models.dart';
 
@@ -38,6 +39,9 @@ void main() {
     settingsRepository = SettingsRepository(paths);
     outputDirectory = Directory('${temporaryDirectory.path}/output');
     await outputDirectory.create();
+    await settingsRepository.save(
+      AppSettings.defaults().copyWith(translationConcurrency: 1),
+    );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(desktopChannel, (call) async {
           switch (call.method) {
@@ -74,7 +78,7 @@ void main() {
     BookConverter? bookConverter,
     JobLogRepository? jobLogRepository,
     int maximumConcurrentJobs = 1,
-    int? maximumBatchUnits,
+    int? maximumBatchCharacters,
   }) {
     assert(engine != null || translationEngineFactory != null);
     return JobController(
@@ -83,7 +87,8 @@ void main() {
       jobRepository: jobRepository,
       desktopServices: DesktopServices(),
       maximumConcurrentJobs: maximumConcurrentJobs,
-      maximumBatchUnits: maximumBatchUnits ?? 30,
+      maximumBatchCharacters:
+          maximumBatchCharacters ?? BatchCongestionWindow.defaultMaxCwnd,
       codec: _FakeCodec(session),
       bookConverter: bookConverter ?? _FakeBookConverter(),
       jobLogRepository: jobLogRepository,
@@ -172,7 +177,7 @@ void main() {
       final controller = createController(
         session: session,
         engine: engine,
-        maximumBatchUnits: 1,
+        maximumBatchCharacters: 1,
       );
 
       await controller.initialize();
@@ -198,13 +203,13 @@ void main() {
     },
   );
 
-  test('recreates the translation engine after a unit failure', () async {
+  test('keeps the worker engine after a unit failure', () async {
     final requestedUnitIds = <String>[];
     final engines = <_SelectiveFailureEngine>[];
     await jobRepository.save([_job(outputDirectory: outputDirectory)]);
     final controller = createController(
       session: _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]),
-      maximumBatchUnits: 1,
+      maximumBatchCharacters: 1,
       translationEngineFactory: (_) {
         final engine = _SelectiveFailureEngine(
           failedUnitIds: engines.isEmpty ? const {'unit-1'} : const {},
@@ -224,8 +229,7 @@ void main() {
     );
 
     expect(requestedUnitIds, ['unit-1', 'unit-2']);
-    expect(engines, hasLength(2));
-    expect(engines.first.closed, isTrue);
+    expect(engines, hasLength(1));
     expect(controller.jobById('job-1')?.failedUnitIds, {'unit-1'});
     expect(controller.jobById('job-1')?.completedUnitIds, {'unit-2'});
   });
@@ -243,7 +247,7 @@ void main() {
           _unit('unit-4'),
         ],
       ),
-      maximumBatchUnits: 1,
+      maximumBatchCharacters: 1,
       translationEngineFactory: (_) {
         engineCount++;
         return _SelectiveFailureEngine(
@@ -263,7 +267,7 @@ void main() {
 
     final failed = controller.jobById('job-1')!;
     expect(requestedUnitIds, ['unit-1', 'unit-2']);
-    expect(engineCount, 2);
+    expect(engineCount, 1);
     expect(failed.failedUnitIds, {'unit-1', 'unit-2'});
     expect(failed.errorMessage, contains('repeated engine failures'));
   });
@@ -280,7 +284,7 @@ void main() {
           _unit('unit-4'),
         ],
       ),
-      maximumBatchUnits: 1,
+      maximumBatchCharacters: 1,
       translationEngineFactory: (_) => _SelectiveFailureEngine(
         failedUnitIds: const {'unit-1', 'unit-3'},
         requestedUnitIds: requestedUnitIds,
@@ -627,6 +631,108 @@ void main() {
       expect(engine.requests.last.units, hasLength(1));
     },
   );
+
+  test(
+    'a failed multi-unit batch shrinks the window and requeues as a batch',
+    () async {
+      final session = _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]);
+      final engine = _FailBatchOnceEngine();
+      await jobRepository.save([_job(outputDirectory: outputDirectory)]);
+      final controller = createController(
+        session: session,
+        maximumConcurrentJobs: 1,
+        translationEngineFactory: (_) => engine,
+      );
+
+      await controller.initialize();
+      await _waitUntil(
+        () =>
+            controller.jobById('job-1')?.status ==
+                TranslationJobStatus.completed &&
+            !controller.isJobRunning('job-1'),
+      );
+
+      expect(engine.requests.length, 2);
+      expect(engine.requests.first.units, hasLength(2));
+      expect(engine.requests.last.units, hasLength(2));
+      expect(controller.jobById('job-1')?.failedUnitIds, isEmpty);
+    },
+  );
+
+  test(
+    'mapping failure at the floor falls back to single-unit requests',
+    () async {
+      final session = _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]);
+      final engine = _FailBatchOnceEngine();
+      await jobRepository.save([_job(outputDirectory: outputDirectory)]);
+      final controller = createController(
+        session: session,
+        maximumConcurrentJobs: 1,
+        // max == floor ⇒ first multi-unit failure goes straight to singles.
+        maximumBatchCharacters: 12,
+        translationEngineFactory: (_) => engine,
+      );
+
+      await controller.initialize();
+      await _waitUntil(
+        () =>
+            controller.jobById('job-1')?.status ==
+                TranslationJobStatus.completed &&
+            !controller.isJobRunning('job-1'),
+      );
+
+      expect(engine.requests.length, 3);
+      expect(engine.requests.first.units, hasLength(2));
+      expect(engine.requests[1].units, hasLength(1));
+      expect(engine.requests[2].units, hasLength(1));
+    },
+  );
+
+  test('translation concurrency runs multiple batches in parallel', () async {
+    await settingsRepository.save(
+      AppSettings.defaults().copyWith(translationConcurrency: 2),
+    );
+    final session = _FakeSession(
+      units: [_unit('unit-1'), _unit('unit-2'), _unit('unit-3'), _unit('unit-4')],
+    );
+    final gate = Completer<void>();
+    var inFlight = 0;
+    var maxInFlight = 0;
+    await jobRepository.save([_job(outputDirectory: outputDirectory)]);
+    final controller = createController(
+      session: session,
+      // Two default test units are 12 characters; three would exceed.
+      maximumBatchCharacters: 12,
+      translationEngineFactory: (_) => _GatedBatchEngine(
+        gate: gate,
+        onStart: () {
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+        },
+        onEnd: () {
+          inFlight--;
+        },
+      ),
+    );
+
+    await controller.initialize();
+    await _waitUntil(() => maxInFlight >= 2, 'two batches in flight');
+    gate.complete();
+    await _waitUntil(
+      () =>
+          controller.jobById('job-1')?.status ==
+              TranslationJobStatus.completed &&
+          !controller.isJobRunning('job-1'),
+    );
+
+    expect(maxInFlight, greaterThanOrEqualTo(2));
+    expect(controller.jobById('job-1')?.completedUnitIds, {
+      'unit-1',
+      'unit-2',
+      'unit-3',
+      'unit-4',
+    });
+  });
 
   test('paused jobs remain paused after application restart', () async {
     await jobRepository.save([
@@ -1102,6 +1208,69 @@ final class _IncompleteOnceEngine implements TranslationEngine {
       yield TranslationCompleted(
         TranslatedUnit(unitId: unit.id, text: 'translated ${unit.id}'),
       );
+    }
+  }
+
+  @override
+  void close() {}
+}
+
+/// Fails the first multi-unit request entirely, then succeeds on singles.
+final class _FailBatchOnceEngine implements TranslationEngine {
+  final List<TranslationRequest> requests = [];
+  var _failedBatch = false;
+
+  @override
+  String get id => 'fail-batch-once';
+
+  @override
+  Stream<TranslationEvent> translate(TranslationRequest request) async* {
+    requests.add(request);
+    if (!_failedBatch && request.units.length > 1) {
+      _failedBatch = true;
+      yield const TranslationFailed(
+        'simulated mapping failure\nsource[0] id=unit-1 Hello',
+      );
+      return;
+    }
+    for (final unit in request.units) {
+      yield TranslationCompleted(
+        TranslatedUnit(unitId: unit.id, text: 'translated ${unit.id}'),
+      );
+    }
+  }
+
+  @override
+  void close() {}
+}
+
+/// Holds each batch open until [gate] completes so concurrency can be observed.
+final class _GatedBatchEngine implements TranslationEngine {
+  _GatedBatchEngine({
+    required this.gate,
+    required this.onStart,
+    required this.onEnd,
+  });
+
+  final Completer<void> gate;
+  final void Function() onStart;
+  final void Function() onEnd;
+
+  @override
+  String get id => 'gated-batch';
+
+  @override
+  Stream<TranslationEvent> translate(TranslationRequest request) async* {
+    onStart();
+    try {
+      await gate.future;
+      for (final unit in request.units) {
+        yield TranslationCompleted(
+          TranslatedUnit(unitId: unit.id, text: 'translated ${unit.id}'),
+        );
+      }
+    } finally {
+      onEnd();
     }
   }
 

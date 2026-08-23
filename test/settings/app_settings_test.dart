@@ -64,4 +64,28 @@ void main() {
     expect(restored.preserveSourceFormat, isTrue);
     expect(restored.calibreExecutable, '/Applications/calibre/ebook-convert');
   });
+
+  test('translation concurrency defaults and clamps', () {
+    expect(
+      AppSettings.defaults().translationConcurrency,
+      AppSettings.defaultTranslationConcurrency,
+    );
+    expect(
+      AppSettings.fromJson(AppSettings.defaults().toJson()
+        ..remove('translation_concurrency')).translationConcurrency,
+      AppSettings.defaultTranslationConcurrency,
+    );
+    expect(
+      AppSettings.defaults().copyWith(translationConcurrency: 9)
+          .translationConcurrency,
+      AppSettings.maxTranslationConcurrency,
+    );
+    expect(
+      AppSettings.fromJson({
+        ...AppSettings.defaults().toJson(),
+        'translation_concurrency': 0,
+      }).translationConcurrency,
+      AppSettings.minTranslationConcurrency,
+    );
+  });
 }

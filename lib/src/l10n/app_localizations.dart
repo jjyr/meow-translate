@@ -51,6 +51,10 @@ final class AppLocalizations {
       'apiKey': 'API key',
       'executable': 'Executable',
       'guidance': 'Translation guidance',
+      'concurrency': 'Concurrency',
+      'concurrencyHelp':
+          'How many translation batches to run at once (1–4). Higher values '
+          'are faster but use more CPU/API quota for CLI engines.',
       'save': 'Save',
       'saved': 'Saved',
       'choose': 'Choose…',
@@ -122,6 +126,8 @@ final class AppLocalizations {
       'apiKey': 'API 密钥',
       'executable': '可执行文件',
       'guidance': '翻译指令',
+      'concurrency': '并发数',
+      'concurrencyHelp': '同时运行的翻译批次数量（1–4）。数值越大越快，但 CLI 引擎会占用更多 CPU/配额。',
       'save': '保存',
       'saved': '已保存',
       'choose': '选择…',
@@ -188,6 +194,8 @@ final class AppLocalizations {
       'apiKey': 'API 金鑰',
       'executable': '執行檔',
       'guidance': '翻譯指令',
+      'concurrency': '並行數',
+      'concurrencyHelp': '同時執行的翻譯批次數量（1–4）。數值越大越快，但 CLI 引擎會占用更多 CPU/配額。',
       'save': '儲存',
       'saved': '已儲存',
       'choose': '選擇…',

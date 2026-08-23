@@ -127,9 +127,17 @@ final class AppSettings {
     required this.keepOriginal,
     required this.preserveSourceFormat,
     required this.calibreExecutable,
+    required this.translationConcurrency,
     required this.lastProvider,
     required this.models,
   });
+
+  static const minTranslationConcurrency = 1;
+  static const maxTranslationConcurrency = 4;
+  static const defaultTranslationConcurrency = 2;
+
+  static int clampTranslationConcurrency(int value) =>
+      value.clamp(minTranslationConcurrency, maxTranslationConcurrency);
 
   factory AppSettings.defaults() => AppSettings(
     outputDirectory: '',
@@ -138,6 +146,7 @@ final class AppSettings {
     keepOriginal: false,
     preserveSourceFormat: false,
     calibreExecutable: '',
+    translationConcurrency: defaultTranslationConcurrency,
     lastProvider: TranslationProvider.deepseek,
     models: {
       for (final provider in TranslationProvider.values)
@@ -157,6 +166,10 @@ final class AppSettings {
         }
       }
     }
+    final concurrencyRaw = json['translation_concurrency'];
+    final concurrency = concurrencyRaw is int
+        ? clampTranslationConcurrency(concurrencyRaw)
+        : defaults.translationConcurrency;
     return AppSettings(
       outputDirectory: json['output_directory'] as String? ?? '',
       outputDirectoryBookmark:
@@ -169,6 +182,7 @@ final class AppSettings {
           defaults.preserveSourceFormat,
       calibreExecutable:
           json['calibre_executable'] as String? ?? defaults.calibreExecutable,
+      translationConcurrency: concurrency,
       lastProvider: TranslationProvider.values.byName(
         json['last_provider'] as String? ?? defaults.lastProvider.name,
       ),
@@ -182,6 +196,7 @@ final class AppSettings {
   final bool keepOriginal;
   final bool preserveSourceFormat;
   final String calibreExecutable;
+  final int translationConcurrency;
   final TranslationProvider lastProvider;
   final Map<TranslationProvider, ModelSettings> models;
 
@@ -195,6 +210,7 @@ final class AppSettings {
     bool? keepOriginal,
     bool? preserveSourceFormat,
     String? calibreExecutable,
+    int? translationConcurrency,
     TranslationProvider? lastProvider,
     Map<TranslationProvider, ModelSettings>? models,
   }) => AppSettings(
@@ -205,6 +221,9 @@ final class AppSettings {
     keepOriginal: keepOriginal ?? this.keepOriginal,
     preserveSourceFormat: preserveSourceFormat ?? this.preserveSourceFormat,
     calibreExecutable: calibreExecutable ?? this.calibreExecutable,
+    translationConcurrency: translationConcurrency == null
+        ? this.translationConcurrency
+        : clampTranslationConcurrency(translationConcurrency),
     lastProvider: lastProvider ?? this.lastProvider,
     models: models ?? this.models,
   );
@@ -220,6 +239,7 @@ final class AppSettings {
     'keep_original': keepOriginal,
     'preserve_source_format': preserveSourceFormat,
     'calibre_executable': calibreExecutable,
+    'translation_concurrency': translationConcurrency,
     'last_provider': lastProvider.name,
     'models': {
       for (final entry in models.entries) entry.key.name: entry.value.toJson(),

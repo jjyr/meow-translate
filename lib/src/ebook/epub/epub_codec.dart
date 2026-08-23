@@ -10,6 +10,11 @@ import '../../translation/translation_models.dart';
 import '../ebook_codec.dart';
 import 'xhtml_segmenter.dart';
 
+String _truncateDiagnostic(String text, [int limit = 500]) {
+  final trimmed = text.trim();
+  if (trimmed.length <= limit) return trimmed;
+  return '${trimmed.substring(0, limit)}…(truncated)';
+}
 final class EpubCodec implements EbookCodec {
   const EpubCodec({XhtmlSegmenter segmenter = const XhtmlSegmenter()})
     : _segmenter = segmenter;
@@ -362,7 +367,11 @@ final class EpubSession implements EbookSession {
       );
     }
     if (translation.text.trim().isEmpty) {
-      throw const EbookCodecException('The translated unit is empty.');
+      throw EbookCodecException(
+        'The translated unit is empty. '
+        'unitId=${source.id} '
+        'source=${_truncateDiagnostic(source.sourceText)}',
+      );
     }
 
     await _translationLog.parent.create(recursive: true);
