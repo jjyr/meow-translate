@@ -1,4 +1,5 @@
 import 'translation_models.dart';
+import 'unit_batch.dart';
 
 /// TCP Reno-style congestion window for translation batch character budgets.
 ///
@@ -75,25 +76,32 @@ final class BatchWindowShrink {
   final int cwnd;
 }
 
-/// Removes and returns the next batch from [queue], packing until [budget]
-/// characters would be exceeded. A single unit is never split; the first unit
-/// is always taken even when larger than [budget].
-List<TranslationUnit> takeCharacterBatch(
-  List<TranslationUnit> queue,
-  int budget,
-) {
-  if (queue.isEmpty) return const [];
-  final batch = <TranslationUnit>[];
+/// Bound the dynamic source payload and reserve space for expanded translations.
+/// An oversized atomic unit runs alone. The EPUB segmenter splits long runs.
+int batchEnd(
+  List<TranslationUnit> units, {
+  required int start,
+  required int characterBudget,
+  Set<String> completedIds = const {},
+  bool single = false,
+  int outputTokenBudget = 4000,
+}) {
+  var end = start;
   var characters = 0;
-  while (queue.isNotEmpty) {
-    final unit = queue.first;
-    final length = unit.sourceText.length;
-    if (batch.isNotEmpty && characters + length > budget) {
+  var estimatedOutput = 0;
+  while (end < units.length && !completedIds.contains(units[end].id)) {
+    final unit = units[end];
+    final size = unit.modelText.length;
+    final output = 2 * estimatedTokens(sourceLine(unit));
+    if (end > start &&
+        (single ||
+            characters + size > characterBudget ||
+            estimatedOutput + output > outputTokenBudget)) {
       break;
     }
-    queue.removeAt(0);
-    batch.add(unit);
-    characters += length;
+    characters += size;
+    estimatedOutput += output;
+    end++;
   }
-  return batch;
+  return end;
 }

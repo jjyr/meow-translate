@@ -41,6 +41,13 @@ final class AppLocalizations {
 
   static const _messages = <String, Map<String, String>>{
     'en': {
+      'details': 'Details',
+      'estimatedCost': 'Estimated cost',
+      'requests': 'Requests',
+      'tokenUsage': 'Tokens in / out',
+      'cachedInput': 'Cached input tokens',
+      'failed': 'Failed',
+
       'translate': 'Translate',
       'jobs': 'Jobs',
       'settings': 'Settings',
@@ -53,7 +60,7 @@ final class AppLocalizations {
       'guidance': 'Translation guidance',
       'concurrency': 'Concurrency',
       'concurrencyHelp':
-          'How many translation batches to run at once (1–4). Higher values '
+          'How many chapters to run at once (1–4). Higher values '
           'are faster but use more CPU/API quota for CLI engines.',
       'save': 'Save',
       'saved': 'Saved',
@@ -77,7 +84,8 @@ final class AppLocalizations {
       'chooseFolder': 'Choose a folder',
       'remembered': 'These options will be remembered for the next job.',
       'accessAgain': 'Choose the output folder again to restore macOS access.',
-      'plainText': 'Meow always sends one unit and accepts plain text only.',
+      'plainText':
+          'Adjacent paragraphs share a request and use earlier translations in the same chapter.',
       'secretNote':
           'API keys are stored as plain text in Meow’s configuration file with owner-only permissions.',
       'cliNote':
@@ -116,6 +124,13 @@ final class AppLocalizations {
       'statusPaused': 'Paused',
     },
     'zh_Hans': {
+      'details': '详情',
+      'estimatedCost': '预估费用',
+      'requests': '请求数',
+      'tokenUsage': '输入 / 输出 Token',
+      'cachedInput': '缓存命中 Token',
+      'failed': '失败',
+
       'translate': '翻译',
       'jobs': '任务',
       'settings': '设置',
@@ -127,7 +142,7 @@ final class AppLocalizations {
       'executable': '可执行文件',
       'guidance': '翻译指令',
       'concurrency': '并发数',
-      'concurrencyHelp': '同时运行的翻译批次数量（1–4）。数值越大越快，但 CLI 引擎会占用更多 CPU/配额。',
+      'concurrencyHelp': '同时翻译的章节数量（1–4）。数值越大越快，但 CLI 引擎会占用更多 CPU/配额。',
       'save': '保存',
       'saved': '已保存',
       'choose': '选择…',
@@ -150,7 +165,7 @@ final class AppLocalizations {
       'chooseFolder': '选择文件夹',
       'remembered': '这些选项会用于下一次任务。',
       'accessAgain': '请重新选择输出文件夹以恢复 macOS 访问权限。',
-      'plainText': 'Meow 每次发送一个文本单元，并且只接受纯文本。',
+      'plainText': '相邻段落合并翻译，同章后续段落会参考前文译法。',
       'secretNote': 'API 密钥以纯文本保存在 Meow 配置文件中，仅文件所有者可读。',
       'cliNote': 'Codex CLI 使用本机 Codex 登录，无需 API 密钥。',
       'codexMissing': '未安装 Codex CLI，或找不到该可执行文件。',
@@ -184,6 +199,13 @@ final class AppLocalizations {
       'statusPaused': '已暂停',
     },
     'zh_Hant': {
+      'details': '詳情',
+      'estimatedCost': '預估費用',
+      'requests': '請求數',
+      'tokenUsage': '輸入 / 輸出 Token',
+      'cachedInput': '快取命中 Token',
+      'failed': '失敗',
+
       'translate': '翻譯',
       'jobs': '工作',
       'settings': '設定',
@@ -195,7 +217,7 @@ final class AppLocalizations {
       'executable': '執行檔',
       'guidance': '翻譯指令',
       'concurrency': '並行數',
-      'concurrencyHelp': '同時執行的翻譯批次數量（1–4）。數值越大越快，但 CLI 引擎會占用更多 CPU/配額。',
+      'concurrencyHelp': '同時翻譯的章節數量（1–4）。數值越大越快，但 CLI 引擎會占用更多 CPU/配額。',
       'save': '儲存',
       'saved': '已儲存',
       'choose': '選擇…',
@@ -218,7 +240,7 @@ final class AppLocalizations {
       'chooseFolder': '選擇資料夾',
       'remembered': '這些選項會用於下一次工作。',
       'accessAgain': '請重新選擇輸出資料夾以恢復 macOS 存取權限。',
-      'plainText': 'Meow 每次傳送一個文字單元，且只接受純文字。',
+      'plainText': '相鄰段落合併翻譯，同章後續段落會參考前文譯法。',
       'secretNote': 'API 金鑰以純文字儲存在 Meow 設定檔中，僅檔案擁有者可讀。',
       'cliNote': 'Codex CLI 使用本機 Codex 登入，無需 API 金鑰。',
       'codexMissing': '尚未安裝 Codex CLI，或找不到該執行檔。',
@@ -252,6 +274,13 @@ final class AppLocalizations {
       'statusPaused': '已暫停',
     },
     'ja': {
+      'details': '詳細',
+      'requests': 'リクエスト数',
+      'tokenUsage': '入力 / 出力トークン',
+      'cachedInput': 'キャッシュ済み入力',
+      'estimatedCost': '推定料金',
+      'failed': '失敗',
+
       'translate': '翻訳',
       'jobs': 'ジョブ',
       'settings': '設定',
@@ -284,7 +313,7 @@ final class AppLocalizations {
       'chooseFolder': 'フォルダを選択',
       'remembered': '設定は次回も使用されます。',
       'accessAgain': 'macOS のアクセスを復元するため再選択してください。',
-      'plainText': 'Meow は1単位ずつ送信し、プレーンテキストのみ受け取ります。',
+      'plainText': '同じ章の段落をまとめて翻訳し、それまでの訳文を参照します。',
       'secretNote': 'API キーは所有者のみ読める設定ファイルに平文保存されます。',
       'cliNote': 'Codex CLI はローカルのログインを使用し、API キーは不要です。',
       'noEpub': '対応する電子書籍が選択されていません。',
@@ -313,6 +342,13 @@ final class AppLocalizations {
       'statusPaused': '一時停止中',
     },
     'ko': {
+      'details': '세부 정보',
+      'requests': '요청 수',
+      'tokenUsage': '입력 / 출력 토큰',
+      'cachedInput': '캐시된 입력 토큰',
+      'estimatedCost': '예상 비용',
+      'failed': '실패',
+
       'translate': '번역',
       'jobs': '작업',
       'settings': '설정',
@@ -345,7 +381,7 @@ final class AppLocalizations {
       'chooseFolder': '폴더 선택',
       'remembered': '이 옵션은 다음 작업에도 사용됩니다.',
       'accessAgain': 'macOS 접근 복원을 위해 폴더를 다시 선택하세요.',
-      'plainText': 'Meow는 한 단위씩 보내며 일반 텍스트만 받습니다.',
+      'plainText': '같은 장의 단락을 묶어 번역하며 이전 번역을 참고합니다.',
       'secretNote': 'API 키는 소유자 전용 설정 파일에 평문으로 저장됩니다.',
       'cliNote': 'Codex CLI는 로컬 로그인을 사용하며 API 키가 필요 없습니다.',
       'noEpub': '지원되는 전자책을 선택하지 않았습니다.',
@@ -374,6 +410,13 @@ final class AppLocalizations {
       'statusPaused': '일시 정지됨',
     },
     'de': {
+      'details': 'Details',
+      'requests': 'Anfragen',
+      'tokenUsage': 'Eingabe- / Ausgabetokens',
+      'cachedInput': 'Gecachte Eingabetokens',
+      'estimatedCost': 'Geschätzte Kosten',
+      'failed': 'Fehlgeschlagen',
+
       'translate': 'Übersetzen',
       'jobs': 'Aufträge',
       'settings': 'Einstellungen',
@@ -414,6 +457,13 @@ final class AppLocalizations {
       'statusPaused': 'Pausiert',
     },
     'fr': {
+      'details': 'Détails',
+      'requests': 'Requêtes',
+      'tokenUsage': 'Tokens en entrée / sortie',
+      'cachedInput': 'Tokens en cache',
+      'estimatedCost': 'Coût estimé',
+      'failed': 'Échecs',
+
       'translate': 'Traduire',
       'jobs': 'Tâches',
       'settings': 'Réglages',
@@ -454,6 +504,13 @@ final class AppLocalizations {
       'statusPaused': 'En pause',
     },
     'es': {
+      'details': 'Detalles',
+      'requests': 'Solicitudes',
+      'tokenUsage': 'Tokens de entrada / salida',
+      'cachedInput': 'Tokens de entrada en caché',
+      'estimatedCost': 'Coste estimado',
+      'failed': 'Fallos',
+
       'translate': 'Traducir',
       'jobs': 'Tareas',
       'settings': 'Ajustes',
@@ -494,6 +551,13 @@ final class AppLocalizations {
       'statusPaused': 'En pausa',
     },
     'pt': {
+      'details': 'Detalhes',
+      'requests': 'Pedidos',
+      'tokenUsage': 'Tokens de entrada / saída',
+      'cachedInput': 'Tokens de entrada em cache',
+      'estimatedCost': 'Custo estimado',
+      'failed': 'Falhas',
+
       'translate': 'Traduzir',
       'jobs': 'Tarefas',
       'settings': 'Definições',
@@ -534,6 +598,13 @@ final class AppLocalizations {
       'statusPaused': 'Em pausa',
     },
     'ru': {
+      'details': 'Подробности',
+      'requests': 'Запросы',
+      'tokenUsage': 'Токены входа / выхода',
+      'cachedInput': 'Входные токены из кеша',
+      'estimatedCost': 'Оценка стоимости',
+      'failed': 'Ошибки',
+
       'translate': 'Перевод',
       'jobs': 'Задачи',
       'settings': 'Настройки',

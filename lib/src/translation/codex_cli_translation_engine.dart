@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'cli_executable_resolver.dart';
+import 'cli_response.dart';
 import 'translation_engine.dart';
 import 'translation_models.dart';
 import 'unit_batch.dart';
@@ -42,6 +43,7 @@ final class CodexCliTranslationEngine implements TranslationEngine {
       );
       final process = await _processStarter(resolvedExecutable, [
         'exec',
+        '--json',
         '--model',
         model,
         '--sandbox',
@@ -59,26 +61,32 @@ final class CodexCliTranslationEngine implements TranslationEngine {
         }),
       );
 
-      final prompt = buildPlainPrompt(
-        prompt: request.prompt,
-        targetLanguage: request.targetLanguage,
-        units: request.units,
-      );
+      final prompt = buildPlainPrompt(request);
       process.stdin.write(prompt);
       await process.stdin.close();
 
-      final buffer = StringBuffer();
-      await for (final text in process.stdout.transform(utf8.decoder)) {
+      var raw = '';
+      var complete = false;
+      await for (final event in cliEvents(process.stdout)) {
         request.cancellationToken.throwIfCancelled();
-        buffer.write(text);
-        if (buffer.length > _maximumOutputCharacters) {
-          process.kill();
-          throw const TranslationEngineException(
-            'Codex CLI produced excessive output for a single translation '
-            'unit.',
-          );
+        if (event['type'] == 'item.completed') {
+          final item = event['item'];
+          if (item is Map && item['type'] == 'agent_message') {
+            raw = item['text'] as String;
+          }
+        } else if (event['type'] == 'turn.completed') {
+          complete = true;
+          final usage = event['usage'];
+          if (usage is Map) {
+            yield TranslationUsage(
+              usage['input_tokens'] as int?,
+              usage['cached_input_tokens'] as int?,
+              usage['output_tokens'] as int?,
+            );
+          }
+        } else if (event['type'] == 'turn.failed') {
+          throw TranslationEngineException('Codex: ${event['error']}');
         }
-        yield TranslationDelta(text);
       }
       final exitCode = await process.exitCode;
       final stderr = await stderrFuture;
@@ -88,8 +96,13 @@ final class CodexCliTranslationEngine implements TranslationEngine {
           'Codex CLI exited with code $exitCode: ${stderr.trim()}',
         );
       }
-      final raw = buffer.toString();
+      if (raw.isNotEmpty) yield TranslationDelta(raw);
       final completed = mapResponseToUnits(response: raw, units: request.units);
+      if (!complete &&
+          completed.isNotEmpty &&
+          completed.length == request.units.length) {
+        completed.removeLast();
+      }
       if (completed.isEmpty) {
         throw TranslationEngineException(
           'Codex CLI returned a response that could not be mapped back to the '
@@ -108,6 +121,7 @@ final class CodexCliTranslationEngine implements TranslationEngine {
         yield TranslationFailed(error.toString(), cause: error);
       }
     } finally {
+      _process?.kill();
       _process = null;
     }
   }
@@ -117,10 +131,6 @@ final class CodexCliTranslationEngine implements TranslationEngine {
     _process?.kill();
   }
 
-  /// A single translation unit is paragraph-sized. Anything beyond this bound
-  /// means the child process is error-looping, so kill it before it can
-  /// exhaust memory.
-  static const _maximumOutputCharacters = 1 << 20;
   static const _maximumStderrCharacters = 64 * 1024;
 
   static Future<String> _boundedJoin(Stream<String> chunks) async {

@@ -92,6 +92,12 @@ void main() {
     };
     expect(buttonRows.length, greaterThan(1));
 
+    await tester.tap(find.text('Подробности'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Запросы 0'), findsOneWidget);
+    expect(find.textContaining('Входные токены из кеша —'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

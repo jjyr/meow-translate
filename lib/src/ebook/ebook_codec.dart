@@ -21,6 +21,8 @@ abstract interface class EbookSession {
 
   Future<Set<String>> recordedTranslationUnitIds();
 
+  Future<Map<String, TranslatedUnit>> readRecordedTranslations();
+
   Future<void> saveTranslation(
     TranslationUnit source,
     TranslatedUnit translation,

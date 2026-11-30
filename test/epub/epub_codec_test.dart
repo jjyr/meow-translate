@@ -82,7 +82,7 @@ void main() {
           .singleWhere((unit) => unit.kind == 'p');
       await session.saveTranslation(
         paragraph,
-        TranslatedUnit(unitId: paragraph.id, text: '你好世界。'),
+        TranslatedUnit(unitId: paragraph.id, text: '你好⟦1⟧世界⟦/1⟧。'),
       );
       expect(await session.recordedTranslationUnitIds(), {paragraph.id});
       final transcript =
@@ -93,7 +93,7 @@ void main() {
               )
               as Map<String, dynamic>;
       expect(transcript['source'], paragraph.sourceText);
-      expect(transcript['translation'], '你好世界。');
+      expect(transcript['translation'], '你好⟦1⟧世界⟦/1⟧。');
 
       final output = File('${temporaryDirectory.path}/translated.epub');
       await session.repack(output);
@@ -117,14 +117,14 @@ void main() {
         translatedChapter,
         fixtureChapter.replaceFirst(
           'Hello <em data-mark="yes">world</em>.',
-          '你好世界。<em data-mark="yes"></em>',
+          '你好<em data-mark="yes">世界</em>。',
         ),
       );
       expect(
         translatedChapter,
         contains('<h1 id="chapter-one">Chapter One</h1>'),
       );
-      expect(translatedChapter, contains('<em data-mark="yes"></em>'));
+      expect(translatedChapter, contains('<em data-mark="yes">世界</em>'));
     },
   );
 
@@ -136,8 +136,8 @@ void main() {
           '<em id="em1" data-mark="yes"><span xml:id="word">world</span></em>.'
           '</p>';
       const translatedBlock =
-          '<p class="lead">你好世界。'
-          '<em data-mark="yes"><span></span></em></p>';
+          '<p class="lead">你好'
+          '<em data-mark="yes"><span>世界</span></em>。</p>';
       source = await createEpubFixture(
         temporaryDirectory,
         chapter: fixtureChapter.replaceFirst(
@@ -154,7 +154,7 @@ void main() {
           .singleWhere((unit) => unit.kind == 'p');
       await session.saveTranslation(
         paragraph,
-        TranslatedUnit(unitId: paragraph.id, text: '你好世界。'),
+        TranslatedUnit(unitId: paragraph.id, text: '你好⟦1⟧⟦2⟧世界⟦/2⟧⟦/1⟧。'),
       );
 
       final output = File('${temporaryDirectory.path}/bilingual.epub');
@@ -178,6 +178,46 @@ void main() {
     },
   );
 
+  test('bilingual output clones split and nested blocks once', () async {
+    final words = List.filled(600, 'wind ').join();
+    final original = '<blockquote id="q">First<p>$words</p>Last</blockquote>';
+    source = await createEpubFixture(
+      temporaryDirectory,
+      chapter: '<html><body>$original</body></html>',
+    );
+    final session = await codec.unpack(
+      source,
+      workspace: Directory('${temporaryDirectory.path}/workspace'),
+    );
+    final units = await session.readTranslationUnits().toList();
+    expect(units.length, greaterThan(3));
+    for (final unit in units) {
+      await session.saveTranslation(
+        unit,
+        TranslatedUnit(
+          unitId: unit.id,
+          text: unit.modelText
+              .replaceAll('wind', '风')
+              .replaceAll('First', '始')
+              .replaceAll('Last', '终'),
+        ),
+      );
+    }
+    final output = await session.repack(
+      File('${temporaryDirectory.path}/nested.epub'),
+      keepOriginal: true,
+    );
+    final chapter = utf8.decode(
+      readArchiveSnapshot(output).entries[fixtureChapterPath]!,
+    );
+    expect(
+      chapter,
+      contains(
+        '$original\n<blockquote>始<p>${words.replaceAll('wind', '风')}</p>终</blockquote>',
+      ),
+    );
+  });
+
   test('translated repack does not double-escape named entities', () async {
     source = await createEpubFixture(
       temporaryDirectory,
@@ -195,7 +235,7 @@ void main() {
     expect(paragraph.sourceText, 'One\u00a0thing');
     await session.saveTranslation(
       paragraph,
-      TranslatedUnit(unitId: paragraph.id, text: paragraph.sourceText),
+      TranslatedUnit(unitId: paragraph.id, text: paragraph.modelText),
     );
 
     final output = File('${temporaryDirectory.path}/named-entities.epub');
@@ -215,7 +255,7 @@ void main() {
         .singleWhere((unit) => unit.kind == 'p');
     await session.saveTranslation(
       paragraph,
-      TranslatedUnit(unitId: paragraph.id, text: paragraph.sourceText),
+      TranslatedUnit(unitId: paragraph.id, text: paragraph.modelText),
     );
     final transcript = File('${workspace.path}/translations.jsonl');
     await transcript.writeAsString(

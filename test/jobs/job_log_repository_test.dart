@@ -35,6 +35,25 @@ void main() {
     expect(entries.last.level, JobLogLevel.error);
   });
 
+  test(
+    'live log follows only the selected job across the initial read',
+    () async {
+      await repository.append('a', 'before');
+      final snapshots = repository.watch('a').take(2).toList();
+      await repository.append('b', 'other');
+      await repository.append('a', 'after');
+      expect(
+        (await snapshots).map(
+          (entries) => entries.map((e) => e.message).toList(),
+        ),
+        [
+          ['before'],
+          ['before', 'after'],
+        ],
+      );
+    },
+  );
+
   test('redacts API keys and bearer credentials', () async {
     await repository.append(
       'job-1',

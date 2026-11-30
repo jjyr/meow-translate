@@ -6,8 +6,7 @@ Meow separates ebook structure, translation, job orchestration, persistence,
 and presentation. EPUB is the first codec, but the domain layer does not
 require every ebook format to expose pages or use ZIP.
 
-The application processes translation units incrementally. It never builds a
-whole-book translation request or keeps all translated text in memory.
+The scheduler groups units by XHTML resource and sends consecutive units together. Each resource has an independent conversation.
 
 ```mermaid
 flowchart LR
@@ -37,9 +36,7 @@ are never modified.
 
 No API assumes that an ebook has stable pages. A unit is normally a paragraph,
 heading, list item, table cell, or other block-level element. The model receives
-the unit's rendered source text as one plain string. Inline formatting splits
-the source into stable text slots so Meow can preserve the original markup
-without asking the model to reproduce it.
+text with movable markers for inline markup. Long runs are split at text boundaries.
 
 ## EPUB fidelity model
 
@@ -55,13 +52,9 @@ The XHTML segmenter records:
 - SHA-256 source hashes;
 - ordered fragment identifiers.
 
-Meow associates the plain-text response with the request's unit ID and appends
-that program-generated record to `translations.jsonl`. Repacking re-segments
-the original XHTML, checks every source hash, XML-escapes translated text, and
-places it in the unit's first text slot while clearing the remaining source
-text slots. XHTML elements and attributes therefore remain program-controlled;
-the model never emits markup or identifiers. Replacements are applied from the
-highest offset to the lowest so they cannot shift unapplied offsets.
+The response carries one JSON object per unit. Meow checks stable IDs, nonempty text,
+and inline marker nesting and coverage. It escapes translated text and restores
+the original tags and attributes from the source. The repacker walks sorted source offsets and builds each translated range in one pass.
 
 For bilingual output, the repacker leaves each original XHTML block
 byte-for-byte unchanged and inserts its translated clone immediately after it.
@@ -89,22 +82,17 @@ abstract interface class TranslationEngine {
 }
 ```
 
-Model-specific HTTP clients are implementation details. A request contains
-a character-budgeted batch of whole translation units plus a cancellation
-token. Single-unit requests keep the original unframed plain-text contract;
-batched requests wrap every unit in numbered program-controlled markers that
-the response must repeat, and a response that cannot be mapped back to every
-unit makes the controller re-run the missing units as single-unit requests.
-An engine can emit
-plain-text token deltas, a completion, a failure, or cancellation. HTTP headers
-must arrive within 30 seconds, and an established stream may be idle for at
-most 90 seconds. Abandoning a job cancels the active request and closes its
-HTTP client.
+HTTP and CLI engines use the same JSON Lines protocol. A batch contains contiguous
+units within one XHTML resource. The character window adapts to mapping failures,
+with an additional estimated output-token budget. Only the valid contiguous prefix
+is committed. A failed individual unit blocks later units in its chapter.
+Independent chapters can continue in parallel.
 
-The model receives only the unit's source text and returns only translated
-text. Target language and the plain-text response contract are added to the
-instructions by the engine. Unit IDs, transcript JSON, and XHTML text-slot
-mapping are produced by Meow.
+The system instructions, language and guidance remain stable within a conversation.
+HTTP sends distinct user and assistant messages. CLI backends serialize those turns
+to stdin. Pi receives its fixed instructions separately via its system-prompt option. Confirmed source batches and their response lines are replayed on resume.
+At approximately 12,000 history tokens a new window keeps the last exchange and up
+to 32 previously observed terminology pairs. HTTP usage and CLI event-stream usage are recorded when supplied by the provider. Pi also exposes a USD estimate. The job detail view includes reporting coverage.
 
 ## Jobs and recovery
 
@@ -130,7 +118,7 @@ translating -> waitingForAction -> retry failed units -> queued
 
 If the app closes during work, the job is restored as `waitingForAction`.
 Retrying failed units reopens the existing workspace, skips completed units,
-and uses the current configuration for the same provider. Pausing cancels an
+and uses the saved model and guidance with the current provider credentials. Pausing cancels an
 active HTTP request or Codex CLI process; conversion and repacking stop at the
 next safe phase boundary. Paused jobs remain paused across launches.
 Retranslate-all removes the prior transcript and workspace. Abandoning removes

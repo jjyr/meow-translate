@@ -141,7 +141,7 @@ final class _DropPageState extends State<DropPage> {
                             widget.controller.runningJobCount == 0
                                 ? context.l10n.t('viewJobs')
                                 : '${widget.controller.runningJobCount} '
-                                      'running · View jobs',
+                                      '· ${context.l10n.t('viewJobs')}',
                           ),
                         ),
                     ],
@@ -186,7 +186,11 @@ final class _DropPageState extends State<DropPage> {
       context: context,
       fileCount: ebookPaths.length,
       settings: widget.controller.settings,
-      hasConvertibleInput: requiresCalibre,
+      hasConvertibleInput: ebookPaths.any((p) {
+        final format = BookFormat.fromPath(p)!;
+        return format.requiresCalibre && format.canPreserveSourceFormat;
+      }),
+      hasPdf: ebookPaths.any((p) => BookFormat.fromPath(p) == BookFormat.pdf),
     );
     if (options == null) {
       return;

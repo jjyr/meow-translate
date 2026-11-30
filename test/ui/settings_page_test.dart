@@ -10,6 +10,7 @@ import 'package:meow_translate/src/jobs/job_repository.dart';
 import 'package:meow_translate/src/l10n/app_localizations.dart';
 import 'package:meow_translate/src/platform/desktop_services.dart';
 import 'package:meow_translate/src/settings/settings_repository.dart';
+import 'package:meow_translate/src/settings/app_settings.dart';
 import 'package:meow_translate/src/storage/app_paths.dart';
 import 'package:meow_translate/src/ui/settings_page.dart';
 
@@ -67,6 +68,26 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 1));
       await tester.pump(const Duration(milliseconds: 1));
+
+      final base = find.byWidgetPredicate(
+        (w) =>
+            w is MacosTextField &&
+            w.placeholder == 'https://api.example.com/v1',
+      );
+      await tester.enterText(base, 'https://draft.invalid/v1');
+      final provider = find.byType(MacosPopupButton<TranslationProvider>);
+      tester.widget<MacosPopupButton<TranslationProvider>>(provider).onChanged!(
+        TranslationProvider.openAiCompatible,
+      );
+      await tester.pump();
+      tester.widget<MacosPopupButton<TranslationProvider>>(provider).onChanged!(
+        TranslationProvider.deepseek,
+      );
+      await tester.pump();
+      expect(
+        tester.widget<MacosTextField>(base).controller!.text,
+        'https://draft.invalid/v1',
+      );
 
       final calibreField = find.byWidgetPredicate(
         (widget) =>

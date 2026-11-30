@@ -40,48 +40,6 @@ abstract base class HttpTranslationEngine implements TranslationEngine {
     'Accept': 'text/event-stream',
   };
 
-  String buildInput(TranslationRequest request) => request.units.length == 1
-      ? request.units.first.sourceText
-      : UnitBatch(request.units).buildSourceSection();
-
-  String buildInstructions(TranslationRequest request) {
-    final customPrompt = request.prompt.trim();
-    if (request.units.length == 1) {
-      return '''
-$customPrompt
-
-Target language: ${request.targetLanguage}
-
-Response protocol (overrides any earlier output-format instruction):
-Return only the translated plain text for the single source unit.
-Do not return JSON, identifiers, labels, commentary, quotes, or Markdown fences.
-''';
-    }
-    return '''
-$customPrompt
-
-Target language: ${request.targetLanguage}
-
-Response protocol (overrides any earlier output-format instruction):
-The user message contains numbered segments separated by marker lines such as <<<1>>>.
-Translate every segment into the target language.
-Repeat each marker line exactly as written, in the same order, followed only by
-that segment's translated plain text.
-Do not merge, split, skip, or reorder segments. Do not translate the markers.
-''';
-  }
-
-  List<TranslatedUnit> parseResult(String raw, TranslationRequest request) {
-    final completed = mapResponseToUnits(response: raw, units: request.units);
-    if (completed.isEmpty) {
-      throw TranslationEngineException(
-        'The model response could not be mapped back to the requested units.\n'
-        '${formatMappingFailureDiagnostic(units: request.units, response: raw)}',
-      );
-    }
-    return completed;
-  }
-
   Future<http.StreamedResponse> send(
     Uri uri,
     Map<String, Object?> payload,
@@ -232,46 +190,89 @@ base class OpenAiCompatibleTranslationEngine extends HttpTranslationEngine {
         'model': model,
         'stream': true,
         'temperature': 0.2,
-        'messages': [
-          {'role': 'system', 'content': buildInstructions(request)},
-          {'role': 'user', 'content': buildInput(request)},
-        ],
+        if (id == 'deepseek' || endpoint('').host == 'api.openai.com')
+          'stream_options': {'include_usage': true},
+        'messages': translationMessages(request),
       }, request.cancellationToken);
 
       final buffer = StringBuffer();
-      await for (final line in monitor(
-        response,
-        request.cancellationToken,
-      ).transform(utf8.decoder).transform(const LineSplitter())) {
-        request.cancellationToken.throwIfCancelled();
-        if (!line.startsWith('data:')) {
-          continue;
+      var done = false;
+      String? finishReason;
+      Object? streamError;
+      try {
+        await for (final line in monitor(
+          response,
+          request.cancellationToken,
+        ).transform(utf8.decoder).transform(const LineSplitter())) {
+          request.cancellationToken.throwIfCancelled();
+          if (!line.startsWith('data:')) {
+            continue;
+          }
+          final data = line.substring(5).trim();
+          if (data == '[DONE]') done = true;
+          if (data.isEmpty || done) {
+            continue;
+          }
+          final event = jsonDecode(data);
+          if (event is! Map<String, dynamic>) {
+            continue;
+          }
+          if (event['error'] != null) {
+            throw TranslationEngineException(
+              'Model stream error: ${event['error']}',
+            );
+          }
+          final usage = event['usage'];
+          if (usage is Map) {
+            final details = usage['prompt_tokens_details'];
+            yield TranslationUsage(
+              usage['prompt_tokens'] as int?,
+              (usage['prompt_cache_hit_tokens'] ??
+                      (details is Map ? details['cached_tokens'] : null))
+                  as int?,
+              usage['completion_tokens'] as int?,
+            );
+          }
+          final choices = event['choices'];
+          if (choices is! List<dynamic> || choices.isEmpty) {
+            continue;
+          }
+          final choice = choices.first;
+          if (choice is! Map<String, dynamic>) {
+            continue;
+          }
+          finishReason = choice['finish_reason'] as String? ?? finishReason;
+          final delta = choice['delta'];
+          if (delta is! Map<String, dynamic> || delta['content'] is! String) {
+            continue;
+          }
+          final text = delta['content'] as String;
+          buffer.write(text);
+          yield TranslationDelta(text);
         }
-        final data = line.substring(5).trim();
-        if (data.isEmpty || data == '[DONE]') {
-          continue;
-        }
-        final event = jsonDecode(data);
-        if (event is! Map<String, dynamic>) {
-          continue;
-        }
-        final choices = event['choices'];
-        if (choices is! List<dynamic> || choices.isEmpty) {
-          continue;
-        }
-        final choice = choices.first;
-        if (choice is! Map<String, dynamic>) {
-          continue;
-        }
-        final delta = choice['delta'];
-        if (delta is! Map<String, dynamic> || delta['content'] is! String) {
-          continue;
-        }
-        final text = delta['content'] as String;
-        buffer.write(text);
-        yield TranslationDelta(text);
+      } on Object catch (error) {
+        streamError = error;
       }
-      for (final unit in parseResult(buffer.toString(), request)) {
+      request.cancellationToken.throwIfCancelled();
+      final complete =
+          streamError == null &&
+          (finishReason == 'stop' || (finishReason == null && done));
+      final units = mapResponseToUnits(
+        response: buffer.toString(),
+        units: request.units,
+      );
+      if (!complete &&
+          units.isNotEmpty &&
+          units.length == request.units.length) {
+        units.removeLast();
+      }
+      if (units.isEmpty) {
+        throw streamError ??
+            TranslationEngineException(
+              'Incomplete translation stream or invalid records (finish=$finishReason).',
+            );
+      }
+      for (final unit in units) {
         yield TranslationCompleted(unit);
       }
     } catch (error) {

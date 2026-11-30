@@ -22,7 +22,9 @@ void main() {
       '''
 #!/bin/sh
 cat >/dev/null
-printf "translated text"
+cat <<'EVENTS'
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\\"id\\":\\"unit-1\\",\\"text\\":\\"translated text\\"}"}],"stopReason":"stop","usage":{"input":30,"output":10,"cacheRead":200}}}
+EVENTS
 ''',
     );
     final engine = PiCliTranslationEngine(
@@ -32,6 +34,7 @@ printf "translated text"
 
     final events = await engine.translate(_request()).toList();
 
+    expect(events.whereType<TranslationUsage>().single.cached, 200);
     expect(
       events.whereType<TranslationCompleted>().single.unit.text,
       'translated text',
@@ -77,8 +80,10 @@ cat
         '''
 #!/bin/sh
 printf '%s\\n' "\$@" >> "${argumentsFile.path}"
-cat
-printf "ok"
+cat >/dev/null
+cat <<'EVENTS'
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\\"id\\":\\"unit-1\\",\\"text\\":\\"ok\\"}"}],"stopReason":"stop","usage":{"input":30,"output":10,"cacheRead":200}}}
+EVENTS
 ''',
       );
       final engine = PiCliTranslationEngine(

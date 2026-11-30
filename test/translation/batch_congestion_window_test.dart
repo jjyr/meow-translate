@@ -88,23 +88,23 @@ void main() {
     });
   });
 
-  group('takeCharacterBatch', () {
+  group('batchEnd', () {
     test('packs until the character budget would be exceeded', () {
       final queue = [
         _unit('a', '12345'),
         _unit('b', '12345'),
         _unit('c', '12345'),
       ];
-      final batch = takeCharacterBatch(queue, 10);
+      final batch = queue.take(batchEnd(queue, start: 0, characterBudget: 10));
       expect(batch.map((unit) => unit.id), ['a', 'b']);
-      expect(queue.map((unit) => unit.id), ['c']);
+      expect(queue.length, 3);
     });
 
     test('never splits a unit that exceeds the budget alone', () {
       final queue = [_unit('big', 'abcdefghijk'), _unit('small', 'x')];
-      final batch = takeCharacterBatch(queue, 5);
+      final batch = queue.take(batchEnd(queue, start: 0, characterBudget: 5));
       expect(batch.map((unit) => unit.id), ['big']);
-      expect(queue.map((unit) => unit.id), ['small']);
+      expect(queue.length, 2);
     });
   });
 }

@@ -22,7 +22,10 @@ void main() {
       '''
 #!/bin/sh
 cat >/dev/null
-printf "translated text"
+cat <<'EVENTS'
+{"type":"item.completed","item":{"type":"agent_message","text":"{\\"id\\":\\"unit-1\\",\\"text\\":\\"translated text\\"}"}}
+{"type":"turn.completed","usage":{"input_tokens":230,"output_tokens":10,"cached_input_tokens":200}}
+EVENTS
 ''',
     );
     final engine = CodexCliTranslationEngine(
@@ -32,6 +35,7 @@ printf "translated text"
 
     final events = await engine.translate(_request()).toList();
 
+    expect(events.whereType<TranslationUsage>().single.cached, 200);
     expect(
       events.whereType<TranslationCompleted>().single.unit.text,
       'translated text',

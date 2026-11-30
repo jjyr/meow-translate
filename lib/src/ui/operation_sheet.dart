@@ -31,14 +31,21 @@ Future<OperationOptions?> showOperationSheet({
   required int fileCount,
   required AppSettings settings,
   required bool hasConvertibleInput,
+  bool hasPdf = false,
 }) {
   return showMacosSheet<OperationOptions>(
     context: context,
-    builder: (context) => MacosSheet(
-      child: _OperationSheetContent(
-        fileCount: fileCount,
-        settings: settings,
-        hasConvertibleInput: hasConvertibleInput,
+    builder: (context) => Center(
+      child: MacosSheet(
+        insetPadding: const EdgeInsets.all(16),
+        child: SingleChildScrollView(
+          child: _OperationSheetContent(
+            fileCount: fileCount,
+            hasPdf: hasPdf,
+            settings: settings,
+            hasConvertibleInput: hasConvertibleInput,
+          ),
+        ),
       ),
     ),
   );
@@ -47,10 +54,12 @@ Future<OperationOptions?> showOperationSheet({
 final class _OperationSheetContent extends StatefulWidget {
   const _OperationSheetContent({
     required this.fileCount,
+    required this.hasPdf,
     required this.settings,
     required this.hasConvertibleInput,
   });
 
+  final bool hasPdf;
   final int fileCount;
   final AppSettings settings;
   final bool hasConvertibleInput;
@@ -115,8 +124,7 @@ final class _OperationSheetContentState extends State<_OperationSheetContent> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Translate ${widget.fileCount} '
-              '${widget.fileCount == 1 ? 'book' : 'books'}',
+              '${context.l10n.t('translate')} · ${widget.fileCount}',
               style: MacosTheme.of(context).typography.title2,
             ),
             const SizedBox(height: 6),
@@ -203,9 +211,11 @@ final class _OperationSheetContentState extends State<_OperationSheetContent> {
                         ),
                       ],
                     )
-                  : const Text('EPUB'),
+                  : Text(widget.hasPdf ? 'PDF → EPUB' : 'EPUB'),
             ),
             const SizedBox(height: 14),
+            if (widget.hasPdf && widget.hasConvertibleInput)
+              const Text('PDF → EPUB'),
             _LabeledControl(
               label: context.l10n.t('bilingual'),
               child: Row(

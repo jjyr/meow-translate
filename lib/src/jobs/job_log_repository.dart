@@ -40,6 +40,40 @@ class JobLogRepository {
   final AppPaths paths;
   final Map<String, Future<void>> _writeTails = {};
 
+  final _listeners = <String, Set<void Function(JobLogEntry)>>{};
+  Stream<List<JobLogEntry>> watch(String jobId) {
+    late StreamController<List<JobLogEntry>> controller;
+    final entries = <JobLogEntry>[];
+    void append(JobLogEntry entry) {
+      entries.add(entry);
+      controller.add(List.unmodifiable(entries));
+    }
+
+    controller = StreamController(
+      onListen: () {
+        final previous = _writeTails[jobId] ?? Future<void>.value();
+        final initial = previous.then((_) async {
+          entries.addAll(await _readFile(jobId));
+          if (!controller.hasListener) return;
+          controller.add(List.unmodifiable(entries));
+          (_listeners[jobId] ??= {}).add(append);
+        });
+        _writeTails[jobId] = initial.catchError((
+          Object error,
+          StackTrace trace,
+        ) {
+          if (controller.hasListener) controller.addError(error, trace);
+        });
+      },
+      onCancel: () {
+        final listeners = _listeners[jobId];
+        listeners?.remove(append);
+        if (listeners?.isEmpty ?? false) _listeners.remove(jobId);
+      },
+    );
+    return controller.stream;
+  }
+
   File fileFor(String jobId) => paths.jobLogFor(jobId);
 
   Future<void> append(
@@ -67,6 +101,9 @@ class JobLogRepository {
       if (!existed && (Platform.isMacOS || Platform.isLinux)) {
         await Process.run('chmod', ['600', file.path]);
       }
+      for (final listener in _listeners[jobId] ?? const {}) {
+        listener(entry);
+      }
     });
     _writeTails[jobId] = operation.then<void>(
       (_) {},
@@ -77,6 +114,10 @@ class JobLogRepository {
 
   Future<List<JobLogEntry>> read(String jobId) async {
     await _writeTails[jobId];
+    return _readFile(jobId);
+  }
+
+  Future<List<JobLogEntry>> _readFile(String jobId) async {
     final file = fileFor(jobId);
     if (!await file.exists()) {
       return [];

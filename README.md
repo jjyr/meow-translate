@@ -31,11 +31,10 @@ and rebuilds a new EPUB without changing the source package in place.
   can be executed; temporary path exceptions cannot grant execute permission.
 - Stream DeepSeek and OpenAI-compatible Chat Completions with cancellation
   and bounded timeouts, or run a locally authenticated Codex CLI process.
-- Pack queued units into batched model requests by character budget (whole
-  paragraphs only, never split) with program-controlled segment markers, fall
-  back to single-unit requests when a batched response cannot be mapped back,
-  and keep response formatting, identifiers, and transcript JSON under
-  program control.
+- Translate consecutive paragraphs in one request. Each chapter builds on its
+  earlier confirmed translations, and independent chapters run concurrently.
+  Incomplete responses resume at the first unfinished unit. The job details
+  show token usage and cache hits when the provider reports them.
 - Store model configuration, including API keys, in a plain JSON file.
 - Notify on completion and reveal the output in Finder.
 - Preserve EPUB paths, package identifiers, original element identifiers,

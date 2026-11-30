@@ -169,39 +169,72 @@ void main() {
   );
 
   test(
-    'retry processes only failed units and preserves successful units',
+    'resume reconstructs the exact two prior turns, including saved formatting',
     () async {
-      final session = _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]);
-      final engine = _FailOnceEngine('unit-1');
+      final session = _FakeSession(
+        units: [for (var i = 1; i <= 6; i++) _unit('unit-$i')],
+      );
+      final engine = _PauseThirdBatch();
       await jobRepository.save([_job(outputDirectory: outputDirectory)]);
       final controller = createController(
         session: session,
-        engine: engine,
-        maximumBatchCharacters: 1,
+        maximumBatchCharacters: 12,
+        translationEngineFactory: (_) => engine,
       );
-
       await controller.initialize();
+      await engine.thirdStarted.future;
+      await controller.pause('job-1');
+      await _waitUntil(() => !controller.isJobRunning('job-1'));
+      expect(controller.jobById('job-1')!.completedUnits, 4);
+      final restored = createController(
+        session: session,
+        maximumBatchCharacters: 12,
+        translationEngineFactory: (_) => engine,
+      );
+      await restored.initialize();
+      await restored.resume('job-1');
       await _waitUntil(
         () =>
-            controller.jobById('job-1')?.status ==
-            TranslationJobStatus.waitingForAction,
+            restored.jobById('job-1')?.status == TranslationJobStatus.completed,
       );
-
-      expect(controller.jobById('job-1')?.failedUnitIds, {'unit-1'});
-      expect(controller.jobById('job-1')?.completedUnitIds, {'unit-2'});
-
-      await controller.retry('job-1');
-      await _waitUntil(
-        () =>
-            controller.jobById('job-1')?.status ==
-                TranslationJobStatus.completed &&
-            !controller.isJobRunning('job-1'),
-      );
-
-      expect(engine.requestedUnitIds, ['unit-1', 'unit-2', 'unit-1']);
-      expect(controller.jobById('job-1')?.failedUnitIds, isEmpty);
+      expect(engine.requests, hasLength(4));
+      expect(engine.requests[2].history, hasLength(4));
+      expect(engine.requests[3].history, engine.requests[2].history);
+      expect(engine.requests[3].units.map((u) => u.id), ['unit-5', 'unit-6']);
     },
   );
+
+  test('retry unblocks later units in the same chapter', () async {
+    final session = _FakeSession(units: [_unit('unit-1'), _unit('unit-2')]);
+    final engine = _FailOnceEngine('unit-1');
+    await jobRepository.save([_job(outputDirectory: outputDirectory)]);
+    final controller = createController(
+      session: session,
+      engine: engine,
+      maximumBatchCharacters: 1,
+    );
+
+    await controller.initialize();
+    await _waitUntil(
+      () =>
+          controller.jobById('job-1')?.status ==
+          TranslationJobStatus.waitingForAction,
+    );
+
+    expect(controller.jobById('job-1')?.failedUnitIds, {'unit-1'});
+    expect(controller.jobById('job-1')?.completedUnitIds, isEmpty);
+
+    await controller.retry('job-1');
+    await _waitUntil(
+      () =>
+          controller.jobById('job-1')?.status ==
+              TranslationJobStatus.completed &&
+          !controller.isJobRunning('job-1'),
+    );
+
+    expect(engine.requestedUnitIds, ['unit-1', 'unit-1', 'unit-2']);
+    expect(controller.jobById('job-1')?.failedUnitIds, isEmpty);
+  });
 
   test('keeps the worker engine after a unit failure', () async {
     final requestedUnitIds = <String>[];
@@ -228,10 +261,10 @@ void main() {
           !controller.isJobRunning('job-1'),
     );
 
-    expect(requestedUnitIds, ['unit-1', 'unit-2']);
+    expect(requestedUnitIds, ['unit-1']);
     expect(engines, hasLength(1));
     expect(controller.jobById('job-1')?.failedUnitIds, {'unit-1'});
-    expect(controller.jobById('job-1')?.completedUnitIds, {'unit-2'});
+    expect(controller.jobById('job-1')?.completedUnitIds, isEmpty);
   });
 
   test('stops after consecutive translation engine failures', () async {
@@ -241,10 +274,10 @@ void main() {
     final controller = createController(
       session: _FakeSession(
         units: [
-          _unit('unit-1'),
-          _unit('unit-2'),
-          _unit('unit-3'),
-          _unit('unit-4'),
+          _unit('unit-1', 'chapter-1'),
+          _unit('unit-2', 'chapter-2'),
+          _unit('unit-3', 'chapter-3'),
+          _unit('unit-4', 'chapter-4'),
         ],
       ),
       maximumBatchCharacters: 1,
@@ -278,10 +311,10 @@ void main() {
     final controller = createController(
       session: _FakeSession(
         units: [
-          _unit('unit-1'),
-          _unit('unit-2'),
-          _unit('unit-3'),
-          _unit('unit-4'),
+          _unit('unit-1', 'chapter-1'),
+          _unit('unit-2', 'chapter-2'),
+          _unit('unit-3', 'chapter-3'),
+          _unit('unit-4', 'chapter-4'),
         ],
       ),
       maximumBatchCharacters: 1,
@@ -629,6 +662,11 @@ void main() {
       // First request is the incomplete batch; the second covers the gap.
       expect(engine.requests.first.units, hasLength(2));
       expect(engine.requests.last.units, hasLength(1));
+      final history = engine.requests.last.history;
+      expect(history.map((m) => m['role']), ['user', 'assistant']);
+      expect(history.first['content'], contains('unit-1'));
+      expect(history.first['content'], isNot(contains('unit-2')));
+      expect(history.last['content'], contains('translated'));
     },
   );
 
@@ -696,8 +734,8 @@ void main() {
       units: [
         _unit('unit-1'),
         _unit('unit-2'),
-        _unit('unit-3'),
-        _unit('unit-4'),
+        _unit('unit-3', 'next'),
+        _unit('unit-4', 'next'),
       ],
     );
     final gate = Completer<void>();
@@ -1028,20 +1066,21 @@ TranslationJob _job({
   failedUnitIds: const {},
 );
 
-TranslationUnit _unit(String id) => TranslationUnit(
-  id: id,
-  resourcePath: 'chapter.xhtml',
-  kind: 'p',
-  fragments: [
-    TranslationFragment(
-      id: 'fragment-$id',
-      sourceText: id,
-      sourceHash: 'hash-$id',
-      startOffset: 0,
-      endOffset: id.length,
-    ),
-  ],
-);
+TranslationUnit _unit(String id, [String chapter = 'chapter.xhtml']) =>
+    TranslationUnit(
+      id: id,
+      resourcePath: chapter,
+      kind: 'p',
+      fragments: [
+        TranslationFragment(
+          id: 'fragment-$id',
+          sourceText: id,
+          sourceHash: 'hash-$id',
+          startOffset: 0,
+          endOffset: id.length,
+        ),
+      ],
+    );
 
 Future<void> _waitUntil(bool Function() condition, [String? what]) async {
   for (var attempt = 0; attempt < 200; attempt++) {
@@ -1080,6 +1119,7 @@ final class _FakeCodec implements EbookCodec {
     File source, {
     required Directory workspace,
   }) async {
+    session.savedTranslations.clear();
     session.currentWorkspace = workspace;
     await workspace.create(recursive: true);
     await File(
@@ -1139,6 +1179,16 @@ final class _FakeSession implements EbookSession {
   };
 
   @override
+  Future<Map<String, TranslatedUnit>> readRecordedTranslations() async => {
+    for (final id in recordedUnitIds)
+      id: TranslatedUnit(unitId: id, text: 'saved $id'),
+    if (currentWorkspace.existsSync() &&
+        File('${currentWorkspace.path}/epub-workspace.json').existsSync())
+      ...savedTranslations,
+  };
+  final savedTranslations = <String, TranslatedUnit>{};
+
+  @override
   Future<void> saveTranslation(
     TranslationUnit source,
     TranslatedUnit translation,
@@ -1147,6 +1197,7 @@ final class _FakeSession implements EbookSession {
       saveStarted!.complete();
     }
     await allowSave?.future;
+    savedTranslations[source.id] = translation;
     savedUnitIds.add(source.id);
   }
 
@@ -1481,4 +1532,34 @@ final class _MissingBookConverter implements BookConverter {
     required File output,
     List<String> extraArguments = const [],
   }) => throw StateError('convert should not be called');
+}
+
+final class _PauseThirdBatch implements TranslationEngine {
+  final requests = <TranslationRequest>[];
+  final thirdStarted = Completer<void>();
+  @override
+  String get id => 'pause-third';
+  @override
+  Stream<TranslationEvent> translate(TranslationRequest request) async* {
+    requests.add(request);
+    if (requests.length == 3) {
+      thirdStarted.complete();
+      await request.cancellationToken.whenCancelled;
+      yield const TranslationCancelled();
+      return;
+    }
+    for (final unit in request.units) {
+      final text = 'translation ${unit.id}';
+      yield TranslationCompleted(
+        TranslatedUnit(
+          unitId: unit.id,
+          text: text,
+          responseLine: '{ "id": "${unit.id}", "text": "$text" }',
+        ),
+      );
+    }
+  }
+
+  @override
+  void close() {}
 }

@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as path;
 import 'package:xml/xml.dart';
 
@@ -358,6 +357,17 @@ final class EpubSession implements EbookSession {
   }
 
   @override
+  Future<Map<String, TranslatedUnit>> readRecordedTranslations() async => {
+    for (final entry in (await _readTranslations()).values)
+      entry.unitId: TranslatedUnit(
+        unitId: entry.unitId,
+        text: entry.text,
+        batchId: entry.batchId,
+        responseLine: entry.responseLine,
+      ),
+  };
+
+  @override
   Future<void> saveTranslation(
     TranslationUnit source,
     TranslatedUnit translation,
@@ -375,12 +385,18 @@ final class EpubSession implements EbookSession {
       );
     }
 
+    if (!source.accepts(translation.text)) {
+      throw EbookCodecException('Invalid inline markup for ${source.id}.');
+    }
     await _translationLog.parent.create(recursive: true);
     final record = {
       'unit_id': source.id,
       'resource_path': source.resourcePath,
+      'protocol_version': 2,
       'source': source.sourceText,
       'translation': translation.text,
+      'batch_id': translation.batchId,
+      'response_line': translation.responseLine,
     };
     await _translationLog.writeAsString(
       '${jsonEncode(record)}\n',
@@ -532,6 +548,9 @@ final class EpubSession implements EbookSession {
       unitId: decoded['unit_id'] as String,
       resourcePath: decoded['resource_path'] as String,
       text: decoded['translation'] as String,
+      legacy: !decoded.containsKey('protocol_version'),
+      batchId: decoded['batch_id'] as String?,
+      responseLine: decoded['response_line'] as String?,
     );
   }
 
@@ -560,86 +579,81 @@ final class EpubSession implements EbookSession {
         for (final block in _segmenter.segmentBlocks(resourceEntry.key, source))
           block.unit.id: block,
       };
-      final replacements = <_TextReplacement>[];
+      final patches = <(XhtmlTranslationBlock, _TextReplacement)>[];
 
       for (final translation in resourceEntry.value) {
         final block = blocks[translation.unitId];
         if (block == null) {
+          // Legacy segmentation can split into several current units.
+          if (translation.legacy &&
+              blocks.isNotEmpty &&
+              blocks.keys.every(translations.containsKey)) {
+            continue;
+          }
           throw EbookCodecException(
             'Translation unit ${translation.unitId} no longer matches '
             '${translation.resourcePath}.',
           );
         }
         final unit = block.unit;
-        if (unit.fragments.isEmpty) {
-          throw EbookCodecException(
-            'Translation unit ${translation.unitId} contains no text.',
-          );
+        if (!unit.accepts(translation.text)) {
+          throw EbookCodecException('Invalid inline markup for ${unit.id}.');
         }
-        final translatedFragments = <_TextReplacement>[];
-        for (var index = 0; index < unit.fragments.length; index++) {
-          final fragment = unit.fragments[index];
-          final translatedText = index == 0 ? translation.text : '';
-          final encodedSource = source.substring(
-            fragment.startOffset,
-            fragment.endOffset,
-          );
-          final actualHash = sha256
-              .convert(utf8.encode(encodedSource))
-              .toString();
-          if (actualHash != fragment.sourceHash) {
-            throw EbookCodecException(
-              'The source text changed before repacking '
-              '${translation.resourcePath}.',
-            );
-          }
-          translatedFragments.add(
-            _TextReplacement(
-              start: keepOriginal
-                  ? fragment.startOffset - block.startOffset
-                  : fragment.startOffset,
-              end: keepOriginal
-                  ? fragment.endOffset - block.startOffset
-                  : fragment.endOffset,
-              value: encodeXmlText(translatedText),
-            ),
-          );
-        }
-        if (keepOriginal) {
-          var translatedBlock = source.substring(
+        final body = encodeXmlText(translation.text).replaceAllMapped(
+          RegExp(r'⟦/?[0-9]+/?⟧'),
+          (match) => unit.markup[match[0]] ?? match[0]!,
+        );
+        final originalText = unit.modelText;
+        final leading =
+            RegExp(r'^\s+').firstMatch(originalText)?.group(0) ?? '';
+        final trailing =
+            RegExp(r'\s+$').firstMatch(originalText)?.group(0) ?? '';
+        patches.add((
+          block,
+          _TextReplacement(
+            start: block.contentStart,
+            end: block.contentEnd,
+            value: '$leading${body.trim()}$trailing',
+          ),
+        ));
+      }
+
+      patches.sort((a, b) {
+        final order = a.$1.startOffset.compareTo(b.$1.startOffset);
+        if (order != 0) return order;
+        final outerFirst = b.$1.endOffset.compareTo(a.$1.endOffset);
+        return outerFirst != 0 ? outerFirst : a.$2.start.compareTo(b.$2.start);
+      });
+      final replacements = <_TextReplacement>[];
+      if (keepOriginal) {
+        // A split paragraph or nested list is cloned once, after its complete
+        // original. Apply all descendant patches inside that same clone.
+        var i = 0;
+        while (i < patches.length) {
+          final block = patches[i].$1;
+          final inside = <_TextReplacement>[];
+          do {
+            inside.add(patches[i++].$2);
+          } while (i < patches.length &&
+              patches[i].$1.startOffset < block.endOffset);
+          final clone = _patchRange(
+            source,
             block.startOffset,
             block.endOffset,
+            inside,
           );
-          translatedFragments.sort(
-            (left, right) => right.start.compareTo(left.start),
-          );
-          for (final replacement in translatedFragments) {
-            translatedBlock = translatedBlock.replaceRange(
-              replacement.start,
-              replacement.end,
-              replacement.value,
-            );
-          }
           replacements.add(
             _TextReplacement(
               start: block.endOffset,
               end: block.endOffset,
-              value: '\n${stripXmlIdentifiers(translatedBlock)}',
+              value: '\n${stripXmlIdentifiers(clone)}',
             ),
           );
-        } else {
-          replacements.addAll(translatedFragments);
         }
+      } else {
+        replacements.addAll(patches.map((pair) => pair.$2));
       }
-
-      replacements.sort((left, right) => right.start.compareTo(left.start));
-      for (final replacement in replacements) {
-        source = source.replaceRange(
-          replacement.start,
-          replacement.end,
-          replacement.value,
-        );
-      }
+      source = _patchRange(source, 0, source.length, replacements);
 
       final patchedFile = File(
         EpubCodec._entryFilePath(patchedRoot, resourceEntry.key),
@@ -751,13 +765,36 @@ final class _ManifestItem {
 final class _StoredTranslation {
   const _StoredTranslation({
     required this.unitId,
+    required this.legacy,
     required this.resourcePath,
     required this.text,
+    this.responseLine,
+    this.batchId,
   });
 
+  final bool legacy;
   final String unitId;
   final String resourcePath;
   final String text;
+  final String? batchId, responseLine;
+}
+
+String _patchRange(
+  String source,
+  int start,
+  int end,
+  List<_TextReplacement> replacements,
+) {
+  final buffer = StringBuffer();
+  var cursor = start;
+  replacements.sort((a, b) => a.start.compareTo(b.start));
+  for (final patch in replacements) {
+    buffer.write(source.substring(cursor, patch.start));
+    buffer.write(patch.value);
+    cursor = patch.end;
+  }
+  buffer.write(source.substring(cursor, end));
+  return buffer.toString();
 }
 
 final class _TextReplacement {

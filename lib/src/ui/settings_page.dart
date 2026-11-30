@@ -68,8 +68,20 @@ final class _SettingsPageState extends State<SettingsPage> {
       _provider == TranslationProvider.codexCli ||
       _provider == TranslationProvider.piCli;
 
+  final _drafts = <TranslationProvider, ModelSettings>{};
+  ModelSettings _draft() => widget.controller.settings
+      .model(_provider)
+      .copyWith(
+        baseUrl: _baseUrlController.text.trim(),
+        model: _modelController.text.trim(),
+        apiKey: _apiKeyController.text.trim(),
+        executable: _executableController.text.trim(),
+        prompt: _promptController.text,
+      );
+
   void _loadProvider() {
-    final model = widget.controller.settings.model(_provider);
+    final model =
+        _drafts[_provider] ?? widget.controller.settings.model(_provider);
     _baseUrlController.text = model.baseUrl;
     _modelController.text = model.model;
     _apiKeyController.text = model.apiKey;
@@ -136,6 +148,7 @@ final class _SettingsPageState extends State<SettingsPage> {
                       return;
                     }
                     setState(() {
+                      _drafts[_provider] = _draft();
                       _provider = value;
                       _loadProvider();
                     });
@@ -430,22 +443,16 @@ final class _SettingsPageState extends State<SettingsPage> {
       _saving = true;
       _saved = false;
     });
-    final updatedModel = widget.controller.settings
-        .model(_provider)
-        .copyWith(
-          baseUrl: _baseUrlController.text.trim(),
-          model: _modelController.text.trim(),
-          apiKey: _apiKeyController.text.trim(),
-          executable: _executableController.text.trim(),
-          prompt: _promptController.text,
-        );
-    final settings = widget.controller.settings
-        .withModel(updatedModel)
-        .copyWith(
-          lastProvider: _provider,
-          calibreExecutable: _calibreController.text.trim(),
-          translationConcurrency: _concurrency,
-        );
+    _drafts[_provider] = _draft();
+    var updated = widget.controller.settings;
+    for (final model in _drafts.values) {
+      updated = updated.withModel(model);
+    }
+    final settings = updated.copyWith(
+      lastProvider: _provider,
+      calibreExecutable: _calibreController.text.trim(),
+      translationConcurrency: _concurrency,
+    );
     await widget.controller.updateSettings(settings);
     if (mounted) {
       setState(() {

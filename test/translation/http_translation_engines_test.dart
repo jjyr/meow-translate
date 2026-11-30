@@ -33,10 +33,11 @@ void main() {
 
   test('DeepSeek engine streams plain-text translation deltas', () async {
     const translation = '你好，世界';
-    final split = translation.length ~/ 2;
+    final encoded = jsonEncode({'id': 'unit-1', 'text': translation});
+    final split = encoded.length ~/ 2;
     final client = _SseClient([
-      _deepSeekDelta(translation.substring(0, split)),
-      _deepSeekDelta(translation.substring(split)),
+      _deepSeekDelta(encoded.substring(0, split)),
+      _deepSeekDelta(encoded.substring(split)),
       'data: [DONE]',
     ]);
     final engine = DeepSeekTranslationEngine(
@@ -57,10 +58,13 @@ void main() {
     final body = jsonDecode(client.request.body) as Map<String, dynamic>;
     expect(body['stream'], isTrue);
     final messages = body['messages'] as List<dynamic>;
-    expect((messages.last as Map<String, dynamic>)['content'], unit.sourceText);
+    expect(
+      (messages.last as Map<String, dynamic>)['content'],
+      jsonEncode({'id': unit.id, 'text': unit.sourceText}),
+    );
     expect(
       (messages.first as Map<String, dynamic>)['content'],
-      contains('Return only the translated plain text'),
+      contains('one complete JSON object per line'),
     );
     expect(
       (messages.first as Map<String, dynamic>)['content'],
@@ -70,7 +74,10 @@ void main() {
 
   test('OpenAI-compatible engine uses chat completions', () async {
     const translation = '你好';
-    final client = _SseClient([_deepSeekDelta(translation), 'data: [DONE]']);
+    final client = _SseClient([
+      _deepSeekDelta(jsonEncode({'id': 'unit-1', 'text': translation})),
+      'data: [DONE]',
+    ]);
     final engine = OpenAiCompatibleTranslationEngine(
       baseUrl: 'https://api.openai.test/v1',
       apiKey: 'secret',
@@ -80,7 +87,10 @@ void main() {
 
     final events = await engine.translate(request).toList();
 
-    expect(events.whereType<TranslationDelta>().single.text, translation);
+    expect(
+      jsonDecode(events.whereType<TranslationDelta>().single.text)['text'],
+      translation,
+    );
     expect(
       events.whereType<TranslationCompleted>().single.unit.text,
       translation,
@@ -90,9 +100,12 @@ void main() {
     final messages = body['messages'] as List<dynamic>;
     expect(
       (messages.first as Map<String, dynamic>)['content'],
-      contains('Return only the translated plain text'),
+      contains('one complete JSON object per line'),
     );
-    expect((messages.last as Map<String, dynamic>)['content'], unit.sourceText);
+    expect(
+      (messages.last as Map<String, dynamic>)['content'],
+      jsonEncode({'id': unit.id, 'text': unit.sourceText}),
+    );
     expect(body['stream'], isTrue);
   });
 
@@ -100,7 +113,10 @@ void main() {
     'engine treats model output as opaque text instead of parsing JSON',
     () async {
       const translation = '{"translated":"你好"}';
-      final client = _SseClient([_deepSeekDelta(translation), 'data: [DONE]']);
+      final client = _SseClient([
+        _deepSeekDelta(jsonEncode({'id': 'unit-1', 'text': translation})),
+        'data: [DONE]',
+      ]);
       final engine = DeepSeekTranslationEngine(
         baseUrl: 'https://api.deepseek.test/v1',
         apiKey: 'secret',
@@ -115,6 +131,67 @@ void main() {
         events.whereType<TranslationCompleted>().single.unit.text,
         translation,
       );
+    },
+  );
+
+  test('length and EOF preserve only confirmed earlier records', () async {
+    final second = TranslationUnit(
+      id: 'unit-2',
+      resourcePath: unit.resourcePath,
+      kind: 'p',
+      fragments: unit.fragments,
+    );
+    for (final terminal in [
+      [],
+      [
+        'data: {"choices":[{"finish_reason":"length","delta":{}}]}',
+        'data: [DONE]',
+      ],
+    ]) {
+      final engine = DeepSeekTranslationEngine(
+        baseUrl: 'https://unused.test',
+        apiKey: 'key',
+        model: 'm',
+        client: _SseClient([
+          _deepSeekDelta(
+            '{"id":"unit-1","text":"你好"}\n{"id":"unit-2","text":"半',
+          ),
+          ...terminal.cast<String>(),
+        ]),
+      );
+      final events = await engine
+          .translate(
+            TranslationRequest(
+              units: [unit, second],
+              targetLanguage: 'Chinese',
+              prompt: 'Translate.',
+            ),
+          )
+          .toList();
+      expect(
+        events.whereType<TranslationCompleted>().map((e) => e.unit.unitId),
+        [unit.id],
+      );
+    }
+  });
+
+  test(
+    'reads streamed cache usage and rejects a truncated single result',
+    () async {
+      final engine = DeepSeekTranslationEngine(
+        baseUrl: 'https://unused.test',
+        apiKey: 'key',
+        model: 'm',
+        client: _SseClient([
+          _deepSeekDelta('{"id":"unit-1","text":"你好"}'),
+          'data: {"choices":[{"finish_reason":"length","delta":{}}],"usage":{"prompt_tokens":104,"prompt_cache_hit_tokens":64,"completion_tokens":12}}',
+          'data: [DONE]',
+        ]),
+      );
+      final events = await engine.translate(request).toList();
+      expect(events.whereType<TranslationUsage>().single.cached, 64);
+      expect(events.whereType<TranslationCompleted>(), isEmpty);
+      expect(events.whereType<TranslationFailed>(), hasLength(1));
     },
   );
 

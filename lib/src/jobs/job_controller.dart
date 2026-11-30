@@ -18,6 +18,7 @@ import '../translation/http_translation_engines.dart';
 import '../translation/codex_cli_translation_engine.dart';
 import '../translation/pi_cli_translation_engine.dart';
 import '../translation/translation_engine.dart';
+import '../translation/unit_batch.dart';
 import '../translation/translation_models.dart';
 import 'job_repository.dart';
 import 'job_log_repository.dart';
@@ -194,6 +195,8 @@ final class JobController extends ChangeNotifier {
           keepOriginal: keepOriginal,
           preserveSourceFormat: preserveSourceFormat,
           provider: provider,
+          modelName: settings.model(provider).model,
+          guidance: settings.model(provider).prompt,
           createdAt: now,
           status: TranslationJobStatus.queued,
           totalUnits: 0,
@@ -290,6 +293,9 @@ final class JobController extends ChangeNotifier {
       job.copyWith(
         status: TranslationJobStatus.queued,
         totalUnits: 0,
+        usage: const JobUsage(),
+        modelName: settings.model(job.provider).model,
+        guidance: settings.model(job.provider).prompt,
         completedUnitIds: const {},
         failedUnitIds: const {},
         clearError: true,
@@ -400,492 +406,206 @@ final class JobController extends ChangeNotifier {
           await _stopIfPaused(jobId)) {
         return;
       }
-      final recordedUnitIds = await session.recordedTranslationUnitIds();
+      final recorded = await session.readRecordedTranslations();
+      final chapters = <String, List<TranslationUnit>>{};
+      final completedIds = <String>{};
+      var count = 0;
+      await for (final unit in session.readTranslationUnits()) {
+        if (await _stopIfAbandoned(jobId) || await _stopIfPaused(jobId)) return;
+        chapters.putIfAbsent(unit.resourcePath, () => []).add(unit);
+        final old = recorded[unit.id];
+        if (old != null && unit.accepts(old.text)) completedIds.add(unit.id);
+        count++;
+      }
       job = jobById(jobId);
-      if (job == null ||
-          await _stopIfAbandoned(jobId) ||
-          await _stopIfPaused(jobId)) {
-        return;
-      }
-      if (job.completedUnitIds.difference(recordedUnitIds).isNotEmpty) {
-        job = job.copyWith(
-          completedUnitIds: const {},
-          failedUnitIds: const {},
-          clearError: true,
-        );
-        if (!await _replace(job)) {
-          return;
-        }
-      }
-      if (job.totalUnits == 0) {
-        var count = 0;
-        await for (final _ in session.readTranslationUnits()) {
-          if (await _stopIfAbandoned(jobId) || await _stopIfPaused(jobId)) {
-            return;
-          }
-          count++;
-        }
-        job = jobById(jobId);
-        if (job == null ||
-            await _stopIfAbandoned(jobId) ||
-            await _stopIfPaused(jobId)) {
-          return;
-        }
-        job = job.copyWith(totalUnits: count);
-        if (!await _replace(job)) {
-          return;
-        }
-      }
-
-      job = jobById(jobId);
-      if (job == null ||
-          await _stopIfAbandoned(jobId) ||
-          await _stopIfPaused(jobId)) {
-        return;
-      }
+      if (job == null) return;
+      final modelSettings = settings
+          .model(job.provider)
+          .copyWith(model: job.modelName, prompt: job.guidance);
+      final targetLanguage = job.targetLanguage;
       if (!await _replace(
-        job.copyWith(status: TranslationJobStatus.translating),
+        job.copyWith(
+          status: TranslationJobStatus.translating,
+          totalUnits: count,
+          completedUnitIds: completedIds,
+          failedUnitIds: job.failedUnitIds.difference(completedIds),
+          modelName: modelSettings.model,
+          guidance: modelSettings.prompt,
+        ),
       )) {
         return;
       }
-      await _log(
-        jobId,
-        'Translation started with ${job.provider.label}; '
-        '${job.completedUnits} of ${job.totalUnits} units already complete.',
-      );
-      job = jobById(jobId);
-      if (job == null || await _stopIfAbandoned(jobId)) {
-        return;
-      }
-      final modelSettings = settings.model(job.provider);
-      final targetLanguage = job.targetLanguage;
-      var consecutiveFailures = 0;
-      var circuitBreakerOpened = false;
-      final stateLock = _AsyncMutex();
       final concurrency = AppSettings.clampTranslationConcurrency(
         settings.translationConcurrency,
       );
-      final window = BatchCongestionWindow(maxCwnd: maximumBatchCharacters);
-      final queue = <TranslationUnit>[];
-      // Units that must be translated one-at-a-time after the window hits floor.
-      final queueSingles = <TranslationUnit>[];
+      final pending = chapters.values.iterator;
+      final stateLock = _AsyncMutex();
+      var stopWorkers = false;
+      var circuitBreakerOpened = false;
+      var consecutiveFailures = 0;
 
-      Future<bool> runSingle(
-        TranslationUnit unit,
+      Future<void> translateChapter(
+        List<TranslationUnit> units,
         TranslationEngine engine,
       ) async {
-        await stateLock.protect(() async {
-          await _log(jobId, 'Translating unit ${unit.id}.');
-        });
-
-        TranslationCompleted? completed;
-        TranslationFailed? failed;
-        await for (final event in engine.translate(
-          TranslationRequest(
-            units: [unit],
-            targetLanguage: targetLanguage,
-            prompt: modelSettings.prompt,
-            cancellationToken: cancellationToken,
-          ),
-        )) {
-          if (event is TranslationCompleted) {
-            completed = event;
-          } else if (event is TranslationFailed) {
-            failed = event;
-          } else if (event is TranslationCancelled) {
-            break;
+        final window = BatchCongestionWindow(maxCwnd: maximumBatchCharacters);
+        final context = ChapterContext();
+        var index = 0;
+        var singleUntil = 0;
+        while (index < units.length && !stopWorkers && !circuitBreakerOpened) {
+          if (cancellationToken.isCancelled) {
+            stopWorkers = true;
+            return;
           }
-        }
-
-        return stateLock.protect(() async {
-          if (await _stopIfAbandoned(jobId)) {
-            return true;
-          }
-          if (await _stopIfPaused(jobId)) {
-            return true;
-          }
-          if (failed != null || completed == null) {
-            final current = jobById(jobId);
-            if (current == null) return true;
-            final failedIds = {...current.failedUnitIds, unit.id};
-            final message =
-                failed?.message ?? 'The translation ended unexpectedly.';
-            await _replace(
-              current.copyWith(failedUnitIds: failedIds, errorMessage: message),
-            );
-            await _log(
-              jobId,
-              'Unit ${unit.id} failed: $message',
-              level: JobLogLevel.error,
-            );
-            consecutiveFailures++;
-            if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
-              circuitBreakerOpened = true;
-              await _log(
-                jobId,
-                'Translation stopped after $consecutiveFailures consecutive '
-                'engine failures. Retry the failed units after checking the '
-                'translation engine settings.',
-                level: JobLogLevel.warning,
-              );
-              return true;
+          final first = units[index];
+          if (completedIds.contains(first.id)) {
+            final begin = index++;
+            final group = recorded[first.id]!.batchId;
+            while (index < units.length &&
+                group != null &&
+                completedIds.contains(units[index].id) &&
+                recorded[units[index].id]?.batchId == group) {
+              index++;
             }
-            return false;
+            final batch = units.sublist(begin, index);
+            context.remember(batch, [
+              for (final unit in batch) recorded[unit.id]!,
+            ]);
+            continue;
           }
-
-          consecutiveFailures = 0;
-          final translated = completed.unit;
-          if (translated.unitId != unit.id) {
-            throw StateError('The engine omitted translation unit ${unit.id}.');
-          }
-          await session.saveTranslation(unit, translated);
-          final current = jobById(jobId);
-          if (current == null || await _stopIfAbandoned(jobId)) {
-            return true;
-          }
-          if (!await _replace(
-            current.copyWith(
-              completedUnitIds: {...current.completedUnitIds, unit.id},
-              failedUnitIds: {...current.failedUnitIds}..remove(unit.id),
-              clearError: true,
+          final end = batchEnd(
+            units,
+            start: index,
+            characterBudget: window.cwnd,
+            completedIds: completedIds,
+            single: index < singleUntil,
+          );
+          final batch = units.sublist(index, end);
+          final results = <TranslatedUnit>[];
+          String? failure;
+          TranslationUsage? usage;
+          await _log(
+            jobId,
+            'Translating ${first.resourcePath}: ${batch.length} unit(s).',
+          );
+          await for (final event in engine.translate(
+            TranslationRequest(
+              units: batch,
+              targetLanguage: targetLanguage,
+              prompt: modelSettings.prompt,
+              history: List.unmodifiable(context.history),
+              glossary: context.glossary,
+              cancellationToken: cancellationToken,
             ),
           )) {
-            return true;
-          }
-          await _log(jobId, 'Unit ${unit.id} translated successfully.');
-          return false;
-        });
-      }
-
-      // Translates several units in one request. Mapping / engine failures on
-      // multi-unit batches shrink the shared congestion window and requeue
-      // unfinished units (or fall back to singles at the floor). Returns true
-      // to stop workers.
-      Future<bool> runBatch(
-        List<TranslationUnit> batch,
-        TranslationEngine engine,
-      ) async {
-        if (batch.isEmpty) return false;
-        final batchCharacters = batch.fold<int>(
-          0,
-          (sum, unit) => sum + unit.sourceText.length,
-        );
-        await stateLock.protect(() async {
-          await _log(
-            jobId,
-            batch.length == 1
-                ? 'Translating unit ${batch.first.id}.'
-                : 'Translating ${batch.length} units in one batch '
-                      '($batchCharacters chars, cwnd ${window.cwnd}).',
-          );
-        });
-
-        TranslationFailed? failed;
-        var cancelled = false;
-        final results = <String, TranslatedUnit>{};
-        await for (final event in engine.translate(
-          TranslationRequest(
-            units: batch,
-            targetLanguage: targetLanguage,
-            prompt: modelSettings.prompt,
-            cancellationToken: cancellationToken,
-          ),
-        )) {
-          if (event is TranslationCompleted) {
-            results[event.unit.unitId] = event.unit;
-          } else if (event is TranslationFailed) {
-            failed = event;
-          } else if (event is TranslationCancelled) {
-            cancelled = true;
-            break;
-          }
-        }
-
-        if (await stateLock.protect(() async {
-          if (await _stopIfAbandoned(jobId)) return true;
-          if (await _stopIfPaused(jobId)) return true;
-          return cancelled;
-        })) {
-          return true;
-        }
-
-        final untranslated = [
-          for (final unit in batch)
-            if (!results.containsKey(unit.id)) unit,
-        ];
-
-        Future<bool> persistCompletions() async {
-          if (results.isEmpty) return false;
-          return stateLock.protect(() async {
-            var current = jobById(jobId);
-            if (current == null) return true;
-            for (final entry in results.entries) {
-              final unit = batch.firstWhere((item) => item.id == entry.key);
-              await session.saveTranslation(unit, entry.value);
-            }
-            current = jobById(jobId);
-            if (current == null || await _stopIfAbandoned(jobId)) return true;
-            return !await _replace(
-              current.copyWith(
-                completedUnitIds: {
-                  ...current.completedUnitIds,
-                  ...results.keys,
-                },
-                failedUnitIds: {
-                  ...current.failedUnitIds.where(
-                    (id) => !results.keys.contains(id),
+            if (event is TranslationCompleted &&
+                results.length < batch.length) {
+              final unit = batch[results.length];
+              if (unit.id == event.unit.unitId &&
+                  unit.accepts(event.unit.text)) {
+                results.add(
+                  TranslatedUnit(
+                    unitId: unit.id,
+                    text: event.unit.text,
+                    responseLine: event.unit.responseLine,
+                    batchId: first.id,
                   ),
-                },
-                clearError: true,
-              ),
-            );
-          });
-        }
-
-        if (failed == null && untranslated.isEmpty) {
-          return stateLock.protect(() async {
-            consecutiveFailures = 0;
-            var current = jobById(jobId);
-            if (current == null) return true;
-            for (final entry in results.entries) {
-              final unit = batch.firstWhere((item) => item.id == entry.key);
-              await session.saveTranslation(unit, entry.value);
-            }
-            current = jobById(jobId);
-            if (current == null || await _stopIfAbandoned(jobId)) return true;
-            if (!await _replace(
-              current.copyWith(
-                completedUnitIds: {
-                  ...current.completedUnitIds,
-                  ...results.keys,
-                },
-                failedUnitIds: {
-                  ...current.failedUnitIds.where(
-                    (id) => !results.keys.contains(id),
-                  ),
-                },
-                clearError: true,
-              ),
-            )) {
-              return true;
-            }
-            final growth = window.onSuccess();
-            final phase = growth.slowStart
-                ? 'slow-start'
-                : 'congestion-avoidance';
-            await _log(
-              jobId,
-              batch.length == 1
-                  ? 'Unit ${batch.first.id} translated successfully.'
-                  : 'Batch ok (${batch.length} units, $batchCharacters chars). '
-                        'cwnd ${growth.previousCwnd}→${growth.cwnd} ($phase)',
-            );
-            return false;
-          });
-        }
-
-        Future<bool> handleMultiUnitFailure({required String reason}) async {
-          if (await persistCompletions()) return true;
-          final forceSingles = window.atFloor;
-          return stateLock.protect(() async {
-            final shrink = window.onLoss();
-            if (forceSingles) {
+                );
+              }
+            } else if (event is TranslationFailed) {
+              failure = event.message;
+            } else if (event is TranslationCancelled) {
+              stopWorkers = true;
+            } else if (event is TranslationUsage) {
+              usage = event;
               await _log(
                 jobId,
-                '$reason\n'
-                'cwnd at floor ${window.floorCwnd}; retrying '
-                '${untranslated.length} unit(s) individually.',
-                level: JobLogLevel.warning,
+                'Usage: input=${event.input ?? "unknown"}, cached=${event.cached ?? "unknown"}, output=${event.output ?? "unknown"}',
               );
-              queueSingles.insertAll(0, untranslated);
-              return false;
             }
-            queue.insertAll(0, untranslated);
+          }
+          if (cancellationToken.isCancelled || stopWorkers) return;
+          await stateLock.protect(() async {
+            for (var i = 0; i < results.length; i++) {
+              await session.saveTranslation(batch[i], results[i]);
+            }
+            final current = jobById(jobId);
+            if (current == null ||
+                current.status != TranslationJobStatus.translating) {
+              return;
+            }
+            final ids = results.map((result) => result.unitId).toSet();
+            await _replace(
+              current.copyWith(
+                usage: current.usage.record(
+                  inputTokens: usage?.input,
+                  outputTokens: usage?.output,
+                  cachedTokens: usage?.cached,
+                  costUsd: usage?.estimatedUsd,
+                ),
+                completedUnitIds: {...current.completedUnitIds, ...ids},
+                failedUnitIds: current.failedUnitIds.difference(ids),
+                clearError: true,
+              ),
+            );
+          });
+          if (results.isNotEmpty) {
+            context.remember(batch.sublist(0, results.length), results);
+            index += results.length;
+            consecutiveFailures = 0;
+          }
+          if (results.length == batch.length) {
+            window.onSuccess();
+            continue;
+          }
+          if (batch.length > 1) {
+            if (window.atFloor) singleUntil = end;
+            window.onLoss();
             await _log(
               jobId,
-              '$reason\n'
-              'cwnd ${shrink.previousCwnd}→${shrink.cwnd}, '
-              'requeue ${untranslated.length} unit(s).',
+              failure ??
+                  'Incomplete batch. Retrying ${batch.length - results.length} units.',
               level: JobLogLevel.warning,
             );
-            return false;
-          });
-        }
-
-        if (failed != null && batch.length > 1) {
-          return handleMultiUnitFailure(
-            reason: 'Batch failed: ${failed.message}',
-          );
-        }
-
-        if (failed != null) {
-          return stateLock.protect(() async {
+            continue;
+          }
+          consecutiveFailures++;
+          circuitBreakerOpened |=
+              consecutiveFailures >= _maximumConsecutiveTranslationFailures;
+          await stateLock.protect(() async {
             final current = jobById(jobId);
-            if (current != null) {
-              await _replace(
-                current.copyWith(
-                  failedUnitIds: {
-                    ...current.failedUnitIds,
-                    ...untranslated.map((unit) => unit.id),
-                  },
-                  errorMessage: failed!.message,
-                ),
-              );
-            }
+            if (current == null) return;
+            await _replace(
+              current.copyWith(
+                failedUnitIds: {...current.failedUnitIds, first.id},
+                errorMessage: failure ?? 'Incomplete translation.',
+              ),
+            );
             await _log(
               jobId,
-              'Batch failed: ${failed!.message}',
+              'Unit ${first.id} failed: ${failure ?? "incomplete response"}',
               level: JobLogLevel.error,
             );
-            consecutiveFailures++;
-            if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
-              circuitBreakerOpened = true;
-              await _log(
-                jobId,
-                'Translation stopped after $consecutiveFailures consecutive '
-                'engine failures. Retry the failed units after checking the '
-                'translation engine settings.',
-                level: JobLogLevel.warning,
-              );
-              return true;
-            }
-            return false;
           });
-        }
-
-        if (untranslated.isNotEmpty && batch.length > 1) {
-          return handleMultiUnitFailure(
-            reason:
-                'The batched response did not cover ${untranslated.length} '
-                'unit(s).',
-          );
-        }
-
-        if (untranslated.isNotEmpty) {
-          // Single-unit incomplete response — treat as failure.
-          return stateLock.protect(() async {
-            final current = jobById(jobId);
-            if (current != null) {
-              await _replace(
-                current.copyWith(
-                  failedUnitIds: {
-                    ...current.failedUnitIds,
-                    ...untranslated.map((unit) => unit.id),
-                  },
-                  errorMessage: 'The translation ended unexpectedly.',
-                ),
-              );
-            }
-            consecutiveFailures++;
-            if (consecutiveFailures >= _maximumConsecutiveTranslationFailures) {
-              circuitBreakerOpened = true;
-              await _log(
-                jobId,
-                'Translation stopped after $consecutiveFailures consecutive '
-                'engine failures. Retry the failed units after checking the '
-                'translation engine settings.',
-                level: JobLogLevel.warning,
-              );
-              return true;
-            }
-            return false;
-          });
-        }
-        return false;
-      }
-
-      await for (final unit in session.readTranslationUnits()) {
-        job = jobById(jobId);
-        if (job == null ||
-            await _stopIfAbandoned(jobId) ||
-            await _stopIfPaused(jobId)) {
+          // Subsequent units in this chapter depend on this translation.
           return;
         }
-        if (job.completedUnitIds.contains(unit.id)) {
-          continue;
-        }
-        if (unit.sourceText.trim().isEmpty) {
-          await _log(
-            jobId,
-            'Skipping empty source unit ${unit.id}.',
-            level: JobLogLevel.warning,
-          );
-          continue;
-        }
-        queue.add(unit);
       }
-
-      await _log(
-        jobId,
-        'Translating with concurrency $concurrency, '
-        'initial cwnd ${window.cwnd} (max ${window.maxCwnd}).',
-      );
-
-      var stopWorkers = false;
-      var inFlight = 0;
 
       Future<void> worker() async {
         final engine = _translationEngineFactory(modelSettings);
         try {
-          while (!stopWorkers) {
-            List<TranslationUnit>? batch;
-            var singleFallback = false;
-            await stateLock.protect(() async {
-              if (stopWorkers) return;
-              if (queueSingles.isNotEmpty) {
-                batch = [queueSingles.removeAt(0)];
-                singleFallback = true;
-                inFlight++;
-                return;
-              }
-              if (queue.isNotEmpty) {
-                batch = takeCharacterBatch(queue, window.cwnd);
-                if (batch!.isNotEmpty) {
-                  inFlight++;
-                }
-              }
-            });
-            if (batch == null || batch!.isEmpty) {
-              final shouldExit = await stateLock.protect(() async {
-                return queue.isEmpty && queueSingles.isEmpty && inFlight == 0;
-              });
-              if (shouldExit || stopWorkers) break;
-              await Future<void>.delayed(const Duration(milliseconds: 1));
-              continue;
-            }
-            if (await _stopIfAbandoned(jobId) || await _stopIfPaused(jobId)) {
-              stopWorkers = true;
-              await stateLock.protect(() async {
-                inFlight--;
-              });
-              break;
-            }
-            try {
-              final halt = singleFallback
-                  ? await runSingle(batch!.first, engine)
-                  : await runBatch(batch!, engine);
-              if (halt) {
-                stopWorkers = true;
-              }
-            } finally {
-              await stateLock.protect(() async {
-                inFlight--;
-              });
-            }
+          while (!stopWorkers && !circuitBreakerOpened && pending.moveNext()) {
+            await translateChapter(pending.current, engine);
           }
         } finally {
           engine.close();
         }
       }
 
-      try {
-        await Future.wait([
-          for (var index = 0; index < concurrency; index++) worker(),
-        ]);
-      } finally {
-        // Workers close their own engines.
-      }
-
+      await Future.wait([
+        for (var i = 0; i < min(chapters.length, concurrency); i++) worker(),
+      ], eagerError: false);
       final stopped = stopWorkers || circuitBreakerOpened;
       if (stopped) {
         if (await _stopIfAbandoned(jobId) || await _stopIfPaused(jobId)) {

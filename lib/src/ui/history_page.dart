@@ -100,7 +100,7 @@ final class _JobCard extends StatelessWidget {
                         '${_statusLabel(context, job.status)} · '
                         '${job.provider.label}'
                         ' · ${job.targetLanguage}'
-                        '${job.keepOriginal ? ' · Bilingual' : ''}',
+                        '${job.keepOriginal ? ' · ${context.l10n.t('bilingual')}' : ''}',
                         style: theme.typography.subheadline,
                       ),
                     ],
@@ -119,9 +119,9 @@ final class _JobCard extends StatelessWidget {
               ProgressBar(value: job.progress * 100),
               const SizedBox(height: 6),
               Text(
-                '${job.completedUnits} of ${job.totalUnits} units translated'
+                '${context.l10n.t('translate')}  ${job.completedUnits} / ${job.totalUnits}'
                 '${job.failedUnitIds.isEmpty ? '' : ' · '
-                          '${job.failedUnitIds.length} failed'}',
+                          '${context.l10n.t('failed')}: ${job.failedUnitIds.length}'}',
                 style: theme.typography.caption1,
               ),
             ],
@@ -205,7 +205,7 @@ final class _JobActions extends StatelessWidget {
         controlSize: ControlSize.regular,
         secondary: true,
         onPressed: () => _showJobLog(context),
-        child: Text(context.l10n.t('logs')),
+        child: Text(context.l10n.t('details')),
       ),
     ];
     if (job.status == TranslationJobStatus.waitingForAction) {
@@ -316,28 +316,67 @@ final class _JobActions extends StatelessWidget {
   }
 
   Future<void> _showJobLog(BuildContext context) {
+    final logs = controller.jobLogRepository.watch(job.id);
     return showMacosSheet<void>(
       context: context,
-      builder: (context) => MacosSheet(
-        child: SizedBox(
-          width: 760,
-          height: 520,
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  context.l10n.t('jobLog'),
-                  style: MacosTheme.of(context).typography.title2,
-                ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: AnimatedBuilder(
+      builder: (context) => Center(
+        child: MacosSheet(
+          insetPadding: const EdgeInsets.all(16),
+          child: SizedBox(
+            width: 760,
+            height: 520,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    path.basename(job.sourcePath),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: MacosTheme.of(context).typography.title2,
+                  ),
+                  AnimatedBuilder(
                     animation: controller,
-                    builder: (context, _) => FutureBuilder<List<JobLogEntry>>(
-                      future: controller.readJobLog(job.id),
+                    builder: (context, _) {
+                      final current = controller.jobById(job.id) ?? job;
+                      final usage = current.usage;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${current.modelName ?? current.provider.label} · ${context.l10n.t('outputFormat')} ${current.outputExtension}',
+                          ),
+                          Text(
+                            '${context.l10n.t('requests')} ${usage.requests} · ${context.l10n.t('tokenUsage')} ${usage.reported == 0 ? "—" : "${usage.input} / ${usage.output} (${usage.reported}/${usage.requests})"}',
+                          ),
+                          Text(
+                            '${context.l10n.t('cachedInput')} ${usage.cacheReports == 0 ? "—" : "${usage.cached} (${usage.cacheReports}/${usage.requests})"}',
+                          ),
+                          if (usage.costReports > 0)
+                            Text(
+                              '${context.l10n.t('estimatedCost')} USD ${usage.estimatedUsd.toStringAsFixed(6)} (${usage.costReports}/${usage.requests})',
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    context.l10n.t('jobLog'),
+                    style: MacosTheme.of(context).typography.headline,
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: StreamBuilder<List<JobLogEntry>>(
+                      stream: logs,
                       builder: (context, snapshot) {
+                        if (snapshot.hasError) {
+                          return SelectableText(snapshot.error.toString());
+                        }
+                        if (!snapshot.hasData) {
+                          return const Center(child: ProgressCircle());
+                        }
                         final entries = snapshot.data ?? const <JobLogEntry>[];
                         if (entries.isEmpty) {
                           return Center(child: Text(context.l10n.t('noLogs')));
@@ -348,11 +387,10 @@ final class _JobActions extends StatelessWidget {
                           color: MacosTheme.of(
                             context,
                           ).canvasColor.withValues(alpha: 0.45),
-                          child: SingleChildScrollView(
-                            child: SelectableText(
-                              entries
-                                  .map((entry) => entry.displayText)
-                                  .join('\n'),
+                          child: ListView.builder(
+                            itemCount: entries.length,
+                            itemBuilder: (context, index) => SelectableText(
+                              entries[index].displayText,
                               style: const TextStyle(
                                 fontFamily: 'Menlo',
                                 fontSize: 11,
@@ -363,45 +401,45 @@ final class _JobActions extends StatelessWidget {
                       },
                     ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    PushButton(
-                      controlSize: ControlSize.regular,
-                      secondary: true,
-                      onPressed: () async {
-                        final entries = await controller.readJobLog(job.id);
-                        await Clipboard.setData(
-                          ClipboardData(
-                            text: entries
-                                .map((entry) => entry.displayText)
-                                .join('\n'),
-                          ),
-                        );
-                      },
-                      child: Text(context.l10n.t('copyLogs')),
-                    ),
-                    const SizedBox(width: 8),
-                    PushButton(
-                      controlSize: ControlSize.regular,
-                      secondary: true,
-                      onPressed: () => controller.desktopServices.reveal(
-                        controller.jobLogFile(job.id).path,
+                  const SizedBox(height: 12),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      PushButton(
+                        controlSize: ControlSize.regular,
+                        secondary: true,
+                        onPressed: () async {
+                          final entries = await controller.readJobLog(job.id);
+                          await Clipboard.setData(
+                            ClipboardData(
+                              text: entries
+                                  .map((entry) => entry.displayText)
+                                  .join('\n'),
+                            ),
+                          );
+                        },
+                        child: Text(context.l10n.t('copyLogs')),
                       ),
-                      child: Text(context.l10n.t('showLogFile')),
-                    ),
-                    const SizedBox(width: 8),
-                    PushButton(
-                      controlSize: ControlSize.regular,
-                      color: MacosTheme.of(context).primaryColor,
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: Text(context.l10n.t('close')),
-                    ),
-                  ],
-                ),
-              ],
+                      PushButton(
+                        controlSize: ControlSize.regular,
+                        secondary: true,
+                        onPressed: () => controller.desktopServices.reveal(
+                          controller.jobLogFile(job.id).path,
+                        ),
+                        child: Text(context.l10n.t('showLogFile')),
+                      ),
+                      PushButton(
+                        controlSize: ControlSize.regular,
+                        color: MacosTheme.of(context).primaryColor,
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: Text(context.l10n.t('close')),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),

@@ -10,10 +10,21 @@ final class XhtmlSegmenter {
 
   static const _blockElements = {
     'address',
+    'body',
+    'div',
+    'section',
+    'article',
+    'aside',
+    'main',
+    'nav',
+    'pre',
+    'header',
+    'footer',
+    'figure',
+    'dt',
     'blockquote',
     'caption',
     'dd',
-    'dt',
     'figcaption',
     'h1',
     'h2',
@@ -39,137 +50,194 @@ final class XhtmlSegmenter {
     String resourcePath,
     String source,
   ) {
-    final stack = <_OpenElement>[];
-    final grouped = <String, _UnitBuilder>{};
+    final root = _Element('', 0, 0)
+      ..closeStart = source.length
+      ..end = source.length;
+    final stack = [root];
     var cursor = 0;
-    var fragmentOrdinal = 0;
-
     while (cursor < source.length) {
-      final tagStart = source.indexOf('<', cursor);
-      final textEnd = tagStart < 0 ? source.length : tagStart;
-      if (textEnd > cursor && !_isExcluded(stack)) {
-        final block = _nearestBlock(stack);
-        if (block != null) {
-          final encodedText = source.substring(cursor, textEnd);
-          final decodedText = decodeXmlText(encodedText);
-          if (decodedText.trim().isNotEmpty) {
-            final key = '${block.name}@${block.startOffset}';
-            final builder = grouped.putIfAbsent(
-              key,
-              () => _UnitBuilder(
-                block: block,
-                kind: block.name,
-                firstOffset: cursor,
-              ),
-            );
-            builder.fragments.add(
-              TranslationFragment(
-                id: 'f${fragmentOrdinal++}',
-                sourceText: decodedText,
-                sourceHash: sha256.convert(utf8.encode(encodedText)).toString(),
-                startOffset: cursor,
-                endOffset: textEnd,
-              ),
-            );
-          }
-        }
-      }
-
-      if (tagStart < 0) {
-        break;
-      }
-      final tagEnd = _findTagEnd(source, tagStart);
-      if (tagEnd < 0) {
+      final start = source.indexOf('<', cursor);
+      if (start < 0) break;
+      final last = _findTagEnd(source, start);
+      if (last < 0) {
         throw EbookMarkupException(
-          'Unterminated markup in $resourcePath at offset $tagStart.',
+          'Unterminated markup in $resourcePath at $start.',
         );
       }
-      _updateStack(
-        source.substring(tagStart, tagEnd + 1),
-        tagStart,
-        tagEnd + 1,
-        stack,
-      );
-      cursor = tagEnd + 1;
+      final tag = source.substring(start, last + 1);
+      final match = RegExp(r'^<(/?)([^!/?\s>]+)').firstMatch(tag);
+      if (match != null && match[1] == '/') {
+        if (stack.length < 2 ||
+            stack.last.name != match[2]!.split(':').last.toLowerCase()) {
+          throw EbookMarkupException(
+            'Mismatched closing tag in $resourcePath at $start.',
+          );
+        }
+        stack.removeLast()
+          ..closeStart = start
+          ..end = last + 1;
+      } else {
+        final name = match?[2]?.split(':').last.toLowerCase() ?? '';
+        final element = _Element(name, start, last + 1);
+        stack.last.children.add(element);
+        if (name.isEmpty || tag.endsWith('/>')) {
+          element
+            ..closeStart = last + 1
+            ..end = last + 1;
+        } else {
+          stack.add(element);
+        }
+      }
+      cursor = last + 1;
     }
-
-    final builders = grouped.values.toList()
-      ..sort((a, b) => a.firstOffset.compareTo(b.firstOffset));
-    return builders
-        .map((builder) {
-          final identity = [
-            resourcePath,
-            builder.kind,
-            builder.firstOffset,
-            ...builder.fragments.map((fragment) => fragment.sourceHash),
-          ].join(':');
-          return XhtmlTranslationBlock(
+    if (stack.length != 1) {
+      throw EbookMarkupException('Unclosed element in $resourcePath.');
+    }
+    final blocks = <XhtmlTranslationBlock>[];
+    var ordinal = 0;
+    void visit(_Element owner, bool eligible) {
+      if (_excludedElements.contains(owner.name)) return;
+      eligible |= _blockElements.contains(owner.name);
+      var begin = owner.openEnd;
+      void emit(int start, int end) {
+        if (!eligible || end <= start) return;
+        final fragments = <TranslationFragment>[];
+        final markup = <String, String>{};
+        final marked = StringBuffer();
+        final opens = <int>[];
+        var number = 0;
+        var pos = start;
+        while (pos < end) {
+          if (source[pos] == '<') {
+            final last = _findTagEnd(source, pos);
+            final tag = source.substring(pos, last + 1);
+            final String key;
+            if (tag.startsWith('</')) {
+              key = '⟦/${opens.removeLast()}⟧';
+            } else if (tag.endsWith('/>') ||
+                tag.startsWith('<!') ||
+                tag.startsWith('<?')) {
+              key = '⟦${++number}/⟧';
+            } else {
+              opens.add(++number);
+              key = '⟦$number⟧';
+            }
+            markup[key] = tag;
+            marked.write(key);
+            pos = last + 1;
+          } else {
+            final next = source.indexOf('<', pos);
+            final stop = next < 0 || next > end ? end : next;
+            final raw = source.substring(pos, stop);
+            final text = decodeXmlText(raw);
+            fragments.add(
+              TranslationFragment(
+                id: 'f${ordinal++}',
+                sourceText: text,
+                sourceHash: sha256.convert(utf8.encode(raw)).toString(),
+                startOffset: pos,
+                endOffset: stop,
+              ),
+            );
+            marked.write(
+              text.replaceAllMapped(RegExp(r'⟦/?[0-9]+/?⟧'), (m) {
+                final key = '⟦${++number}/⟧';
+                markup[key] = encodeXmlText(m[0]!);
+                return key;
+              }),
+            );
+            pos = stop;
+          }
+        }
+        if (!fragments.any((f) => f.sourceText.trim().isNotEmpty)) return;
+        final identity = [
+          resourcePath,
+          owner.name,
+          fragments.first.startOffset,
+          ...fragments.map((f) => f.sourceHash),
+          if (markup.isNotEmpty) stableTranslationId(jsonEncode(markup)),
+        ].join(':');
+        blocks.add(
+          XhtmlTranslationBlock(
             unit: TranslationUnit(
               id: stableTranslationId(identity),
               resourcePath: resourcePath,
-              kind: builder.kind,
-              fragments: List.unmodifiable(builder.fragments),
+              kind: owner.name,
+              fragments: fragments,
+              markedText: marked.toString(),
+              markup: markup,
             ),
-            startOffset: builder.block.startOffset,
-            endOffset: builder.block.endOffset ?? source.length,
-          );
-        })
-        .toList(growable: false);
-  }
-
-  bool _isExcluded(List<_OpenElement> stack) =>
-      stack.any((element) => _excludedElements.contains(element.name));
-
-  _OpenElement? _nearestBlock(List<_OpenElement> stack) {
-    for (final element in stack.reversed) {
-      if (_blockElements.contains(element.name)) {
-        return element;
+            startOffset: owner.name == 'body' ? start : owner.start,
+            endOffset: owner.name == 'body' ? end : owner.end,
+            contentStart: start,
+            contentEnd: end,
+          ),
+        );
       }
-    }
-    return null;
-  }
 
-  void _updateStack(
-    String tag,
-    int startOffset,
-    int endOffset,
-    List<_OpenElement> stack,
-  ) {
-    if (tag.startsWith('<!--') ||
-        tag.startsWith('<!') ||
-        tag.startsWith('<?')) {
-      return;
-    }
-
-    final closing = RegExp(r'^<\s*/\s*([^\s>]+)').firstMatch(tag);
-    if (closing != null) {
-      final name = _localName(closing.group(1)!);
-      for (var index = stack.length - 1; index >= 0; index--) {
-        if (stack[index].name == name) {
-          for (var removed = index; removed < stack.length; removed++) {
-            stack[removed].endOffset ??= endOffset;
+      // Split long text only between XML entities and complete Unicode scalars.
+      void limitText(int from, int to) {
+        var pos = from;
+        while (to - pos > 2000) {
+          var cut = pos + 2000;
+          final boundary = RegExp(
+            r'[.!?。！？\s]',
+          ).allMatches(source.substring(pos + 1000, cut)).lastOrNull;
+          if (boundary != null) cut = pos + 1000 + boundary.end;
+          if (source.codeUnitAt(cut) >= 0xdc00 &&
+              source.codeUnitAt(cut) <= 0xdfff) {
+            cut++;
           }
-          stack.removeRange(index, stack.length);
-          return;
+          final amp = source.lastIndexOf('&', cut - 1);
+          final entity = amp < pos
+              ? null
+              : RegExp(
+                  r'&(?:#(?:x[0-9a-fA-F]+|[0-9]+)|[A-Za-z][A-Za-z0-9]*);',
+                ).matchAsPrefix(source, amp);
+          if (entity != null && entity.end > cut) {
+            cut = amp > pos ? amp : entity.end;
+          }
+          emit(begin, cut);
+          begin = cut;
+          pos = cut;
         }
       }
-      return;
+
+      var previous = begin;
+      for (final child in owner.children) {
+        limitText(previous, child.start);
+        if (!eligible ||
+            child.containsBlock ||
+            child.end - child.start > 2000 &&
+                child.openEnd < child.closeStart) {
+          emit(begin, child.start);
+          visit(child, eligible);
+          begin = child.end;
+        } else if (child.end - begin > 2000 && child.start > begin) {
+          emit(begin, child.start);
+          begin = child.start;
+        }
+        previous = child.end;
+      }
+      limitText(previous, owner.closeStart);
+      emit(begin, owner.closeStart);
     }
 
-    final opening = RegExp(r'^<\s*([^\s/>]+)').firstMatch(tag);
-    if (opening == null || tag.trimRight().endsWith('/>')) {
-      return;
-    }
-    stack.add(
-      _OpenElement(
-        name: _localName(opening.group(1)!),
-        startOffset: startOffset,
-      ),
-    );
+    visit(root, false);
+    return blocks;
   }
+}
 
-  String _localName(String qualifiedName) =>
-      qualifiedName.split(':').last.toLowerCase();
+final class _Element {
+  _Element(this.name, this.start, this.openEnd);
+  final String name;
+  final int start, openEnd;
+  late final int closeStart, end;
+  final children = <_Element>[];
+  late final bool containsBlock =
+      XhtmlSegmenter._blockElements.contains(name) ||
+      XhtmlSegmenter._excludedElements.contains(name) ||
+      children.any((child) => child.containsBlock);
 }
 
 final class XhtmlTranslationBlock {
@@ -177,11 +245,11 @@ final class XhtmlTranslationBlock {
     required this.unit,
     required this.startOffset,
     required this.endOffset,
+    required this.contentStart,
+    required this.contentEnd,
   });
-
   final TranslationUnit unit;
-  final int startOffset;
-  final int endOffset;
+  final int startOffset, endOffset, contentStart, contentEnd;
 }
 
 String decodeXmlText(String source) =>
@@ -331,27 +399,6 @@ final class EbookMarkupException implements Exception {
 
   @override
   String toString() => 'EbookMarkupException: $message';
-}
-
-final class _OpenElement {
-  _OpenElement({required this.name, required this.startOffset});
-
-  final String name;
-  final int startOffset;
-  int? endOffset;
-}
-
-final class _UnitBuilder {
-  _UnitBuilder({
-    required this.block,
-    required this.kind,
-    required this.firstOffset,
-  });
-
-  final _OpenElement block;
-  final String kind;
-  final int firstOffset;
-  final List<TranslationFragment> fragments = [];
 }
 
 final class _OffsetRange {

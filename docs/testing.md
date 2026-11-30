@@ -18,7 +18,7 @@ The generated EPUB fixture covers:
 - workspace restoration;
 - no-op repacking;
 - translated text replacement;
-- plain-text model responses and program-owned unit association;
+- ordered JSON Lines, truncated responses, and chapter-history replay;
 - bilingual original-block preservation and identifier-free translated clones;
 - named XHTML entity decoding without double-escaping;
 - untouched binary resource preservation;
