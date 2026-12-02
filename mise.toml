@@ -1,5 +1,5 @@
 [tools]
-flutter = "3.38.9"
+flutter = "3.44.9"
 
 [tasks.bootstrap]
 description = "Resolve Flutter dependencies"

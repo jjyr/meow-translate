@@ -61,7 +61,7 @@ Spanish, Portuguese, and Russian locales are recognized.
 
 ## Requirements
 
-- macOS
+- macOS 12 or later
 - [mise](https://mise.jdx.dev/)
 
 MOBI and AZW3 support requires
@@ -87,7 +87,7 @@ Upgrade to the latest release with:
 brew upgrade --cask meow
 ```
 
-The repository pins Flutter 3.38.9 in `mise.toml`.
+The repository pins Flutter 3.44.9 in `mise.toml`.
 
 ```sh
 mise trust
